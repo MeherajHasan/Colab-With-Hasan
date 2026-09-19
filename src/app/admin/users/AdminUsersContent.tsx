@@ -39,33 +39,45 @@ export function AdminUsersContent({ users, currentUser }: AdminUsersContentProps
   async function handleDeactivate(user: UserWithProjects) {
     setDeactivating(user.id);
     setActionError(null);
-    const res = await deactivateUser(user.id);
-    if (res?.error) {
-      setActionError(res.error);
-      setDeactivating(null);
-      return;
-    }
+    setShowDeactivateConfirm(null);
+
+    // Optimistically mark inactive immediately
     setUserList((prev) =>
       prev.map((u) => (u.id === user.id ? { ...u, is_active: false } : u))
     );
+
+    const res = await deactivateUser(user.id);
     setDeactivating(null);
-    setShowDeactivateConfirm(null);
-    router.refresh();
+
+    if (res?.error) {
+      // Rollback on error
+      setUserList((prev) =>
+        prev.map((u) => (u.id === user.id ? { ...u, is_active: true } : u))
+      );
+      setActionError(res.error);
+    } else {
+      router.refresh();
+    }
   }
 
   async function handleDeleteUser(user: UserWithProjects) {
     setDeleting(user.id);
     setActionError(null);
-    const res = await deleteUser(user.id);
-    if (res?.error) {
-      setActionError(res.error);
-      setDeleting(null);
-      return;
-    }
-    setUserList((prev) => prev.filter((u) => u.id !== user.id));
-    setDeleting(null);
     setShowDeleteConfirm(null);
-    router.refresh();
+
+    // Optimistically remove user from table immediately
+    setUserList((prev) => prev.filter((u) => u.id !== user.id));
+
+    const res = await deleteUser(user.id);
+    setDeleting(null);
+
+    if (res?.error) {
+      // Rollback on error
+      setUserList((prev) => [...prev, user]);
+      setActionError(res.error);
+    } else {
+      router.refresh();
+    }
   }
 
   async function handleReactivate(userId: string) {

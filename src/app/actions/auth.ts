@@ -331,26 +331,31 @@ export async function deleteUser(userId: string) {
     }
 
     // 1. Unassign their tasks
-    await admin.from('tasks').update({ assigned_to: null }).eq('assigned_to', userId);
-    await admin.from('tasks').update({ completed_by: null }).eq('completed_by', userId);
+    await Promise.all([
+      admin.from('tasks').update({ assigned_to: null }).eq('assigned_to', userId),
+      admin.from('tasks').update({ completed_by: null }).eq('completed_by', userId),
+    ]);
 
-    // 2. Delete comments
-    await admin.from('task_comments').delete().eq('user_id', userId);
+    // 2. Delete comments authored by this user
+    await admin.from('comments').delete().eq('user_id', userId);
 
     // 3. Delete notifications
     await admin.from('notifications').delete().eq('user_id', userId);
 
-    // 4. Delete activity logs
-    await admin.from('activity_logs').delete().eq('user_id', userId);
-
-    // 5. Delete project memberships
+    // 4. Delete project memberships
     await admin.from('project_members').delete().eq('user_id', userId);
 
-    // 6. Delete profile
+    // 5. Delete OTP codes
+    await admin.from('otp_codes').delete().eq('user_id', userId);
+
+    // 6. Delete profile row
     await admin.from('profiles').delete().eq('id', userId);
 
     // 7. Delete from Supabase Auth
-    await admin.auth.admin.deleteUser(userId);
+    const { error: authError } = await admin.auth.admin.deleteUser(userId);
+    if (authError) {
+      console.warn('Auth deleteUser warning:', authError.message);
+    }
 
     revalidatePath('/admin/users');
     revalidatePath('/dashboard');
