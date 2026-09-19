@@ -21,6 +21,7 @@ interface LoginFormProps {
 
 export function LoginForm({ isConfigured = true }: LoginFormProps) {
   const [error, setError] = useState<string | null>(null);
+  const [isRedirecting, setIsRedirecting] = useState(false);
   const router = useRouter();
 
   const {
@@ -55,8 +56,8 @@ export function LoginForm({ isConfigured = true }: LoginFormProps) {
       return;
     }
 
-    router.push('/dashboard');
-    router.refresh();
+    setIsRedirecting(true);
+    window.location.href = '/dashboard';
   }
 
   return (
@@ -111,10 +112,15 @@ export function LoginForm({ isConfigured = true }: LoginFormProps) {
       {/* Submit */}
       <button
         type="submit"
-        disabled={isSubmitting}
+        disabled={isSubmitting || isRedirecting}
         className="btn btn-primary w-full"
       >
-        {isSubmitting ? (
+        {isRedirecting ? (
+          <>
+            <Loader2 size={16} className="animate-spin" />
+            Entering dashboard…
+          </>
+        ) : isSubmitting ? (
           <>
             <Loader2 size={16} className="animate-spin" />
             Signing in…

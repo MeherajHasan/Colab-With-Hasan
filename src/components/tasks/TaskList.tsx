@@ -12,6 +12,7 @@ interface TaskListProps {
   commentCountMap: Record<string, number>;
   onTaskClick: (task: Task) => void;
   projectOwner: string;
+  onToggleTask?: (taskId: string, newStatus: 'pending' | 'completed') => void;
 }
 
 export function TaskList({
@@ -22,6 +23,7 @@ export function TaskList({
   commentCountMap,
   onTaskClick,
   projectOwner,
+  onToggleTask,
 }: TaskListProps) {
   const getMemberName = (id: string) => {
     const member = members.find((m) => m.id === id);
@@ -71,6 +73,7 @@ export function TaskList({
                   commentCount={commentCountMap[task.id] || 0}
                   onClick={() => onTaskClick(task)}
                   projectOwner={projectOwner}
+                  onToggleTask={onToggleTask}
                 />
               ))}
             </div>

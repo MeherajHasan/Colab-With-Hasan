@@ -125,96 +125,80 @@ export default async function ProjectDetailPage({
 
   const admin = createAdminClient();
 
-  // Fetch profile
-  let { data: profile } = await admin
-    .from('profiles')
-    .select('*')
-    .eq('id', user.id)
-    .single();
+  // Parallelize all primary queries for maximum speed
+  const [
+    profileRes,
+    projectRes,
+    membershipsRes,
+    tasksRes,
+    allProfilesRes,
+    unreadCountRes,
+  ] = await Promise.all([
+    admin.from('profiles').select('*').eq('id', user.id).single(),
+    admin.from('projects').select('*').eq('id', projectId).single(),
+    admin
+      .from('project_members')
+      .select('user_id, profiles(*)')
+      .eq('project_id', projectId),
+    admin
+      .from('tasks')
+      .select('*')
+      .eq('project_id', projectId)
+      .order('order_index', { ascending: true }),
+    admin
+      .from('profiles')
+      .select('*')
+      .eq('is_active', true)
+      .order('display_name'),
+    admin
+      .from('notifications')
+      .select('*', { count: 'exact', head: true })
+      .eq('user_id', user.id)
+      .is('read_at', null),
+  ]);
 
+  const profile = profileRes.data;
   if (!profile) redirect('/login');
 
-  // Fetch project
-  const { data: project } = await admin
-    .from('projects')
-    .select('*')
-    .eq('id', projectId)
-    .single();
-
+  const project = projectRes.data;
   // Clean "not found" for unauthorized access — don't leak that the project exists
   if (!project) notFound();
 
   // Check access: must be owner or project member
   if (!profile.is_owner && project.owner_id !== user.id) {
-    const { data: member } = await admin
-      .from('project_members')
-      .select('id')
-      .eq('project_id', projectId)
-      .eq('user_id', user.id)
-      .maybeSingle();
-
-    if (!member) notFound();
+    const isMember = (membershipsRes.data || []).some((m) => m.user_id === user.id);
+    if (!isMember) notFound();
   }
 
-  // Fetch members with profiles
-  const { data: memberships } = await admin
-    .from('project_members')
-    .select('user_id, profiles(id, email, display_name, is_active, is_owner)')
-    .eq('project_id', projectId);
-
-  const members = (memberships || [])
+  // Extract members with profiles
+  const members = (membershipsRes.data || [])
     .map((m) => (m as any).profiles)
     .filter(Boolean);
 
-  // Include the owner in the members list for display
+  // Include the owner in the members list for display if missing
   if (!members.find((m: any) => m.id === project.owner_id)) {
-    const { data: ownerProfile } = await admin
-      .from('profiles')
-      .select('id, email, display_name, is_active, is_owner')
-      .eq('id', project.owner_id)
-      .single();
+    const ownerProfile = (allProfilesRes.data || []).find((p) => p.id === project.owner_id);
     if (ownerProfile) {
       members.unshift(ownerProfile);
     }
   }
 
-  // Fetch all tasks for this project
-  const { data: tasks } = await admin
-    .from('tasks')
-    .select('*')
-    .eq('project_id', projectId)
-    .order('order_index', { ascending: true });
+  const tasks = tasksRes.data || [];
 
   // Fetch comment counts per task
-  const taskIds = (tasks || []).map((t) => t.id);
+  const taskIds = tasks.map((t) => t.id);
   const { data: commentCounts } = await admin
     .from('comments')
     .select('task_id')
     .in('task_id', taskIds.length > 0 ? taskIds : ['00000000-0000-0000-0000-000000000000']);
 
-  // Build comment count map
   const commentCountMap: Record<string, number> = {};
   (commentCounts || []).forEach((c) => {
     commentCountMap[c.task_id] = (commentCountMap[c.task_id] || 0) + 1;
   });
 
-  // Fetch all profiles (for Owner to see available users for adding)
-  let allUsers: any[] = [];
-  if (profile.is_owner) {
-    const { data: profiles } = await admin
-      .from('profiles')
-      .select('id, email, display_name, is_active, is_owner')
-      .eq('is_active', true)
-      .order('display_name');
-    allUsers = profiles || [];
-  }
-
-  // Unread notification count
-  const { count: unreadCount } = await admin
-    .from('notifications')
-    .select('*', { count: 'exact', head: true })
-    .eq('user_id', user.id)
-    .is('read_at', null);
+  const allUsers = profile.is_owner ? (allProfilesRes.data || []) : [];
+  const unreadCount = unreadCountRes.count || 0;
 
   return (
     <>

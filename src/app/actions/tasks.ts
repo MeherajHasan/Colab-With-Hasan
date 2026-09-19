@@ -145,24 +145,19 @@ export async function createTaskBatch(data: {
         task_id: createdTaskIds[0] || null,
       });
 
-      // Send email notification
-      try {
-        await sendEmail({
-          to: assigneeProfile.email,
-          subject: `New Task Assigned — ${project.name}`,
-          html: taskAssignmentEmailHtml(
-            project.name,
-            data.tasks.length === 1
-              ? data.tasks[0].title
-              : `${data.tasks.length} tasks`,
-            profile.display_name,
-            false
-          ),
-        });
-      } catch (e) {
-        // Email failure shouldn't block task creation
-        console.error('Failed to send assignment email:', e);
-      }
+      // Send email notification in background (non-blocking)
+      sendEmail({
+        to: assigneeProfile.email,
+        subject: `New Task Assigned — ${project.name}`,
+        html: taskAssignmentEmailHtml(
+          project.name,
+          data.tasks.length === 1
+            ? data.tasks[0].title
+            : `${data.tasks.length} tasks`,
+          profile.display_name,
+          false
+        ),
+      }).catch((e) => console.error('Failed to send assignment email:', e));
     }
   }
 
@@ -212,6 +207,28 @@ export async function toggleTaskStatus(
     .eq('id', taskId);
 
   if (error) return { error: error.message };
+
+  // If unchecking a sequential task, also revert downstream sequential tasks in the database
+  if (newStatus === 'pending' && task.is_sequential) {
+    let query = supabase
+      .from('tasks')
+      .update({
+        status: 'pending',
+        completed_at: null,
+        completed_by: null,
+      })
+      .eq('project_id', task.project_id)
+      .eq('is_sequential', true)
+      .gt('order_index', task.order_index);
+
+    if (task.parent_task_id) {
+      query = query.eq('parent_task_id', task.parent_task_id);
+    } else {
+      query = query.is('parent_task_id', null);
+    }
+
+    await query;
+  }
 
   revalidatePath(`/projects/${task.project_id}`);
   return { success: true };

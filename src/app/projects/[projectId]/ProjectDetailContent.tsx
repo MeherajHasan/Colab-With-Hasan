@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import {
   ExternalLink,
   Plus,
@@ -29,6 +29,7 @@ import {
 } from '@/app/actions/projects';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
+import { createClient } from '@/lib/supabase/client';
 import type { Profile, Project, Task } from '@/lib/types';
 
 interface ProjectDetailContentProps {
@@ -48,6 +49,7 @@ export function ProjectDetailContent({
   currentUser,
   allUsers,
 }: ProjectDetailContentProps) {
+  const [taskList, setTaskList] = useState<Task[]>(tasks);
   const [showTaskBuilder, setShowTaskBuilder] = useState(false);
   const [showEditProject, setShowEditProject] = useState(false);
   const [showAddCollaborator, setShowAddCollaborator] = useState(false);
@@ -57,12 +59,75 @@ export function ProjectDetailContent({
   const [removingMember, setRemovingMember] = useState<Profile | null>(null);
   const router = useRouter();
 
+  // Sync state when props update
+  useEffect(() => {
+    setTaskList(tasks);
+  }, [tasks]);
+
+  // Real-time synchronization via Supabase channel
+  useEffect(() => {
+    const supabase = createClient();
+    const channel = supabase
+      .channel(`project-sync-${project.id}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'tasks',
+          filter: `project_id=eq.${project.id}`,
+        },
+        () => {
+          router.refresh();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [project.id, router]);
+
+  const handleToggleTask = (taskId: string, newStatus: 'pending' | 'completed') => {
+    setTaskList((prev) => {
+      const target = prev.find((t) => t.id === taskId);
+      if (!target) return prev;
+
+      return prev.map((t) => {
+        if (t.id === taskId) {
+          return {
+            ...t,
+            status: newStatus,
+            completed_at: newStatus === 'completed' ? new Date().toISOString() : null,
+            completed_by: newStatus === 'completed' ? currentUser.id : null,
+          };
+        }
+        // If unchecking a sequential task, immediately revert downstream sequential tasks
+        if (
+          newStatus === 'pending' &&
+          target.is_sequential &&
+          t.is_sequential &&
+          t.parent_task_id === target.parent_task_id &&
+          t.order_index > target.order_index
+        ) {
+          return {
+            ...t,
+            status: 'pending',
+            completed_at: null,
+            completed_by: null,
+          };
+        }
+        return t;
+      });
+    });
+  };
+
   const isOwner = currentUser.is_owner;
 
-  // Group tasks by assignee
-  const topLevelTasks = tasks.filter((t) => !t.parent_task_id);
+  // Group tasks by assignee using reactive taskList
+  const topLevelTasks = taskList.filter((t) => !t.parent_task_id);
   const subtaskMap: Record<string, Task[]> = {};
-  tasks
+  taskList
     .filter((t) => t.parent_task_id)
     .forEach((t) => {
       if (!subtaskMap[t.parent_task_id!]) subtaskMap[t.parent_task_id!] = [];
@@ -308,6 +373,7 @@ export function ProjectDetailContent({
           commentCountMap={commentCountMap}
           onTaskClick={setSelectedTask}
           projectOwner={project.owner_id}
+          onToggleTask={handleToggleTask}
         />
       ) : (
         <div className="card text-center py-12">

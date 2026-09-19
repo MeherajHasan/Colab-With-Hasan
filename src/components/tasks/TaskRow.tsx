@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
@@ -24,6 +24,7 @@ interface TaskRowProps {
   onClick: () => void;
   projectOwner: string;
   isSubtask?: boolean;
+  onToggleTask?: (taskId: string, newStatus: 'pending' | 'completed') => void;
 }
 
 export function TaskRow({
@@ -35,6 +36,7 @@ export function TaskRow({
   onClick,
   projectOwner,
   isSubtask = false,
+  onToggleTask,
 }: TaskRowProps) {
   const [expanded, setExpanded] = useState(false);
   const [optimisticStatus, setOptimisticStatus] = useState(task.status);
@@ -43,6 +45,10 @@ export function TaskRow({
   const [isDeleting, setIsDeleting] = useState(false);
   const [toggling, setToggling] = useState(false);
   const router = useRouter();
+
+  useEffect(() => {
+    setOptimisticStatus(task.status);
+  }, [task.status]);
 
   const isOwner = currentUser.is_owner;
   const isAssignee = task.assigned_to === currentUser.id;
@@ -86,19 +92,24 @@ export function TaskRow({
     setToggling(true);
     const newStatus = isCompleted ? 'pending' : 'completed';
 
-    // Optimistic update
+    // 1. Instant optimistic update across UI
     setOptimisticStatus(newStatus);
+    onToggleTask?.(task.id, newStatus);
+    setShowUncheckWarning(false);
 
+    // 2. Persist to server
     const result = await toggleTaskStatus(task.id, newStatus);
 
     if (result.error) {
       // Roll back on error
       setOptimisticStatus(task.status);
+      onToggleTask?.(task.id, task.status);
       console.error(result.error);
+    } else {
+      router.refresh();
     }
 
     setToggling(false);
-    setShowUncheckWarning(false);
   }
 
   // Find previous task title for lock tooltip
@@ -254,6 +265,7 @@ export function TaskRow({
                   onClick={onClick}
                   projectOwner={projectOwner}
                   isSubtask
+                  onToggleTask={onToggleTask}
                 />
               ))}
           </motion.div>

@@ -150,26 +150,34 @@ export default async function DashboardPage() {
     }
   }
 
-  // Fetch members for each project
+  // Fetch members, tasks, unread count, and collaborators in parallel
   const projectIds = projects.map((p) => p.id);
-  const { data: allMembers } = await admin
-    .from('project_members')
-    .select('project_id, user_id, profiles(id, email, display_name, is_active, is_owner)')
-    .in('project_id', projectIds.length > 0 ? projectIds : ['00000000-0000-0000-0000-000000000000']);
+  const targetIds = projectIds.length > 0 ? projectIds : ['00000000-0000-0000-0000-000000000000'];
 
-  // Fetch task counts per project
-  const { data: allTasks } = await admin
-    .from('tasks')
-    .select('id, project_id, status, assigned_to')
-    .in('project_id', projectIds.length > 0 ? projectIds : ['00000000-0000-0000-0000-000000000000'])
-    .is('parent_task_id', null); // top-level tasks only for progress
+  const [allMembersRes, allTasksRes, unreadCountRes, allProfilesRes] = await Promise.all([
+    admin
+      .from('project_members')
+      .select('project_id, user_id, profiles(id, email, display_name, is_active, is_owner)')
+      .in('project_id', targetIds),
+    admin
+      .from('tasks')
+      .select('id, project_id, status, assigned_to')
+      .in('project_id', targetIds)
+      .is('parent_task_id', null),
+    admin
+      .from('notifications')
+      .select('*', { count: 'exact', head: true })
+      .eq('user_id', user.id)
+      .is('read_at', null),
+    profile.is_owner
+      ? admin.from('profiles').select('*').eq('is_owner', false).order('display_name')
+      : Promise.resolve({ data: [] }),
+  ]);
 
-  // Fetch unread notification count
-  const { count: unreadCount } = await admin
-    .from('notifications')
-    .select('*', { count: 'exact', head: true })
-    .eq('user_id', user.id)
-    .is('read_at', null);
+  const allMembers = allMembersRes.data || [];
+  const allTasks = allTasksRes.data || [];
+  const unreadCount = unreadCountRes.count || 0;
+  const allProfiles = allProfilesRes.data || [];
 
   // Build enriched project data
   const enrichedProjects = projects.map((project) => {
@@ -206,23 +214,14 @@ export default async function DashboardPage() {
 
   // For Owner: get all unique collaborators across all projects
   let allCollaborators: any[] = [];
-  if (profile.is_owner) {
-    const { data: allProfiles } = await admin
-      .from('profiles')
-      .select('*')
-      .eq('is_owner', false)
-      .order('display_name');
-
-    if (allProfiles) {
-      // For each collaborator, find which projects they're on
-      allCollaborators = allProfiles.map((p) => ({
-        ...p,
-        projectNames: (allMembers || [])
-          .filter((m) => m.user_id === p.id)
-          .map((m) => projects.find((proj) => proj.id === m.project_id)?.name)
-          .filter(Boolean),
-      }));
-    }
+  if (profile.is_owner && allProfiles.length > 0) {
+    allCollaborators = allProfiles.map((p) => ({
+      ...p,
+      projectNames: (allMembers || [])
+        .filter((m) => m.user_id === p.id)
+        .map((m) => projects.find((proj) => proj.id === m.project_id)?.name)
+        .filter(Boolean),
+    }));
   }
 
   return (
