@@ -61,10 +61,16 @@ export default async function LoginPage({
 
             <LoginForm isConfigured={configured} />
 
-            <div className="mt-4 text-center">
+            <div className="mt-5 pt-3 border-t border-border/50 flex flex-col items-center gap-2 text-xs">
+              <a
+                href="/set-password"
+                className="text-accent hover:underline font-medium"
+              >
+                First time? Set password with invite code →
+              </a>
               <a
                 href="/reset-password"
-                className="text-sm text-accent hover:underline"
+                className="text-text-muted hover:text-text-primary transition-colors"
               >
                 Forgot password?
               </a>
