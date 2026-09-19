@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { UserPlus, Shield, ShieldOff, KeyRound, Loader2, Trash2 } from 'lucide-react';
+import { UserPlus, Shield, ShieldOff, KeyRound, Loader2, Trash2, Copy, Check, X } from 'lucide-react';
 import { CollaboratorBadge, ConfirmDialog } from '@/components/ui';
 import { AddUserModal } from '@/components/modals/AddUserModal';
 import { deactivateUser, reactivateUser, forcePasswordReset, deleteUser } from '@/app/actions/auth';
@@ -25,9 +25,11 @@ export function AdminUsersContent({ users, currentUser }: AdminUsersContentProps
   const [reactivating, setReactivating] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
   const [resettingPassword, setResettingPassword] = useState<string | null>(null);
+  const [resetSent, setResetSent] = useState<string | null>(null);
+  const [resetOtpInfo, setResetOtpInfo] = useState<{ email: string; otp: string } | null>(null);
+  const [copiedResetOtp, setCopiedResetOtp] = useState(false);
   const [showDeactivateConfirm, setShowDeactivateConfirm] = useState<UserWithProjects | null>(null);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState<UserWithProjects | null>(null);
-  const [resetSent, setResetSent] = useState<string | null>(null);
   const router = useRouter();
 
   useEffect(() => {
@@ -84,10 +86,15 @@ export function AdminUsersContent({ users, currentUser }: AdminUsersContentProps
 
   async function handleForceReset(userId: string) {
     setResettingPassword(userId);
-    await forcePasswordReset(userId);
+    const targetUser = userList.find((u) => u.id === userId);
+    const res = await forcePasswordReset(userId);
     setResettingPassword(null);
-    setResetSent(userId);
-    setTimeout(() => setResetSent(null), 5000);
+    if (res && 'otp' in res && res.otp && targetUser) {
+      setResetOtpInfo({ email: targetUser.email, otp: res.otp });
+    } else {
+      setResetSent(userId);
+      setTimeout(() => setResetSent(null), 5000);
+    }
   }
 
   return (
@@ -267,6 +274,68 @@ export function AdminUsersContent({ users, currentUser }: AdminUsersContentProps
         variant="danger"
         loading={deleting !== null}
       />
+
+      {/* Forced Password Reset OTP Modal */}
+      {resetOtpInfo && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div
+            className="absolute inset-0 bg-black/50 backdrop-blur-sm"
+            onClick={() => setResetOtpInfo(null)}
+          />
+          <div className="relative w-full max-w-md bg-bg-secondary border border-border rounded-[var(--radius-lg)] p-6 shadow-xl space-y-4 text-center">
+            <button
+              className="absolute top-4 right-4 btn btn-icon btn-ghost"
+              onClick={() => setResetOtpInfo(null)}
+              aria-label="Close"
+            >
+              <X size={16} />
+            </button>
+            <div className="w-12 h-12 rounded-full bg-amber-500/15 text-amber-400 flex items-center justify-center mx-auto">
+              <KeyRound size={24} />
+            </div>
+            <div>
+              <h3 className="text-base font-semibold text-text-primary">
+                Password Reset Code Generated
+              </h3>
+              <p className="text-xs text-text-secondary mt-1">
+                Dispatched email to <span className="text-text-primary font-medium">{resetOtpInfo.email}</span>.
+              </p>
+            </div>
+            <div className="bg-bg-tertiary border border-border rounded-lg p-4 text-left">
+              <span className="text-xs text-text-muted block mb-1">
+                One-Time Reset Code (Valid for 10 min):
+              </span>
+              <div className="flex items-center justify-between">
+                <span className="text-2xl font-mono font-bold tracking-widest text-accent select-all">
+                  {resetOtpInfo.otp}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm flex items-center gap-1.5"
+                  onClick={() => {
+                    navigator.clipboard.writeText(resetOtpInfo.otp);
+                    setCopiedResetOtp(true);
+                    setTimeout(() => setCopiedResetOtp(false), 2000);
+                  }}
+                >
+                  {copiedResetOtp ? <Check size={14} className="text-success" /> : <Copy size={14} />}
+                  {copiedResetOtp ? 'Copied!' : 'Copy Code'}
+                </button>
+              </div>
+              <p className="text-[11px] text-text-muted mt-2">
+                Share this code directly with the user so they can reset their password on the reset page.
+              </p>
+            </div>
+            <button
+              type="button"
+              className="btn btn-primary w-full"
+              onClick={() => setResetOtpInfo(null)}
+            >
+              Done
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

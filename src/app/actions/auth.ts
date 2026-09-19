@@ -100,7 +100,7 @@ export async function createUser(data: {
     html: otpEmailHtml(otp, 'invite_setup'),
   });
 
-  return { success: true, userId: authUser.user.id };
+  return { success: true, userId: authUser.user.id, otp };
 }
 
 /**
@@ -142,7 +142,7 @@ export async function forcePasswordReset(userId: string) {
     html: otpEmailHtml(otp, 'password_reset'),
   });
 
-  return { success: true };
+  return { success: true, otp };
 }
 
 /**

@@ -1,4 +1,17 @@
 import { Resend } from 'resend';
+import nodemailer from 'nodemailer';
+
+function getGmailTransporter() {
+  const user = process.env.GMAIL_USER;
+  const pass = process.env.GMAIL_APP_PASSWORD;
+  if (!user || !pass || user.trim() === '' || pass.trim() === '') {
+    return null;
+  }
+  return nodemailer.createTransport({
+    service: 'gmail',
+    auth: { user: user.trim(), pass: pass.trim().replace(/\s+/g, '') },
+  });
+}
 
 function getResendClient() {
   const apiKey = process.env.RESEND_API_KEY;
@@ -15,12 +28,30 @@ interface SendEmailParams {
 }
 
 export async function sendEmail({ to, subject, html }: SendEmailParams) {
+  // 1. Try Gmail SMTP first if configured (allows sending to anyone without custom domain)
+  const gmailTransporter = getGmailTransporter();
+  if (gmailTransporter) {
+    try {
+      const info = await gmailTransporter.sendMail({
+        from: `"ColabWithHasan" <${process.env.GMAIL_USER}>`,
+        to,
+        subject,
+        html,
+      });
+      return { id: info.messageId };
+    } catch (gmailErr: any) {
+      console.error('Gmail SMTP error:', gmailErr);
+      // Fall through to Resend or simulation
+    }
+  }
+
+  // 2. Fall back to Resend
   const resend = getResendClient();
   const fromEmail = process.env.RESEND_FROM_EMAIL || 'onboarding@resend.dev';
 
   if (!resend) {
     console.warn(
-      `[Email Simulation] To: ${to} | Subject: "${subject}". RESEND_API_KEY is not set yet in .env.local.`
+      `[Email Simulation] To: ${to} | Subject: "${subject}". Neither GMAIL nor RESEND configured.`
     );
     return { id: 'simulated-email-id' };
   }

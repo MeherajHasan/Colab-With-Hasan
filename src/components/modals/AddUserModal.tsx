@@ -5,7 +5,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { X, Loader2 } from 'lucide-react';
+import { X, Loader2, Copy, Check } from 'lucide-react';
 import { createUser } from '@/app/actions/auth';
 import { useRouter } from 'next/navigation';
 
@@ -22,7 +22,9 @@ interface AddUserModalProps {
 
 export function AddUserModal({ onClose }: AddUserModalProps) {
   const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState(false);
+  const [createdOtp, setCreatedOtp] = useState<string | null>(null);
+  const [invitedEmail, setInvitedEmail] = useState<string>('');
+  const [copied, setCopied] = useState(false);
   const router = useRouter();
 
   const {
@@ -42,11 +44,15 @@ export function AddUserModal({ onClose }: AddUserModalProps) {
       return;
     }
 
-    setSuccess(true);
-    setTimeout(() => {
-      onClose();
-      router.refresh();
-    }, 1500);
+    if (result.otp) {
+      setCreatedOtp(result.otp);
+      setInvitedEmail(values.email);
+    } else {
+      setTimeout(() => {
+        onClose();
+        router.refresh();
+      }, 1500);
+    }
   }
 
   return (
@@ -58,7 +64,14 @@ export function AddUserModal({ onClose }: AddUserModalProps) {
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.15 }}
-          onClick={onClose}
+          onClick={() => {
+            if (createdOtp) {
+              onClose();
+              router.refresh();
+            } else {
+              onClose();
+            }
+          }}
         />
 
         <motion.div
@@ -70,25 +83,74 @@ export function AddUserModal({ onClose }: AddUserModalProps) {
         >
           <button
             className="absolute top-4 right-4 btn btn-icon btn-ghost"
-            onClick={onClose}
+            onClick={() => {
+              if (createdOtp) router.refresh();
+              onClose();
+            }}
             aria-label="Close"
           >
             <X size={16} />
           </button>
 
           <h2 className="text-lg font-semibold text-text-primary mb-1">
-            Add New User
+            {createdOtp ? 'Invite Created' : 'Add New User'}
           </h2>
           <p className="text-sm text-text-secondary mb-6">
-            Create an account and send them an invite email with a setup code.
+            {createdOtp
+              ? 'Share the setup code below with your collaborator.'
+              : 'Create an account and send them an invite email with a setup code.'}
           </p>
 
-          {success ? (
-            <div className="text-center py-4">
-              <p className="text-success font-medium">✓ Invite sent successfully!</p>
-              <p className="text-sm text-text-secondary mt-1">
-                They'll receive an email with a setup code.
-              </p>
+          {createdOtp ? (
+            <div className="space-y-4 text-center py-2">
+              <div className="w-12 h-12 rounded-full bg-emerald-500/15 text-emerald-400 flex items-center justify-center mx-auto">
+                <Check size={24} />
+              </div>
+              <div>
+                <h3 className="text-base font-semibold text-text-primary">
+                  User Created Successfully!
+                </h3>
+                <p className="text-xs text-text-secondary mt-1">
+                  Invite dispatched to <span className="text-text-primary font-medium">{invitedEmail}</span>.
+                </p>
+              </div>
+
+              <div className="bg-bg-tertiary border border-border rounded-lg p-4 text-left">
+                <span className="text-xs text-text-muted block mb-1">
+                  One-Time Setup Code (Valid for 10 min):
+                </span>
+                <div className="flex items-center justify-between">
+                  <span className="text-2xl font-mono font-bold tracking-widest text-accent select-all">
+                    {createdOtp}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm flex items-center gap-1.5"
+                    onClick={() => {
+                      navigator.clipboard.writeText(createdOtp);
+                      setCopied(true);
+                      setTimeout(() => setCopied(false), 2000);
+                    }}
+                  >
+                    {copied ? <Check size={14} className="text-success" /> : <Copy size={14} />}
+                    {copied ? 'Copied!' : 'Copy Code'}
+                  </button>
+                </div>
+                <p className="text-[11px] text-text-muted mt-2">
+                  You can copy and message this code directly to your collaborator in case they don't see the email immediately.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                className="btn btn-primary w-full"
+                onClick={() => {
+                  onClose();
+                  router.refresh();
+                }}
+              >
+                Done
+              </button>
             </div>
           ) : (
             <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
