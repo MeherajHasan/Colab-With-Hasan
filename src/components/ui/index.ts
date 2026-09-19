@@ -1,0 +1,7 @@
+// Barrel exports for UI components
+export { ThemeToggle } from './ThemeToggle';
+export { ConfirmDialog } from './ConfirmDialog';
+export { ProgressBar } from './ProgressBar';
+export { StatusBadge, VenueBadge } from './Badges';
+export { CollaboratorBadge } from './CollaboratorBadge';
+export { SetupBanner } from './SetupBanner';

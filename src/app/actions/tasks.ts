@@ -1,0 +1,492 @@
+'use server';
+
+import { createClient } from '@/lib/supabase/server';
+import { createAdminClient } from '@/lib/supabase/admin';
+import { revalidatePath } from 'next/cache';
+import { sendEmail, taskAssignmentEmailHtml } from '@/lib/email';
+
+// ---- Helpers ----
+
+async function getCallerWithRole() {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  if (!user) throw new Error('Not authenticated.');
+
+  const admin = createAdminClient();
+  const { data: profile } = await admin
+    .from('profiles')
+    .select('*')
+    .eq('id', user.id)
+    .single();
+
+  if (!profile) throw new Error('Profile not found.');
+  return { user, profile, supabase, admin };
+}
+
+async function requireOwner() {
+  const result = await getCallerWithRole();
+  if (!result.profile.is_owner) {
+    throw new Error('Unauthorized: Owner access required.');
+  }
+  return result;
+}
+
+// ---- Task Actions ----
+
+interface TaskInput {
+  title: string;
+  description?: string;
+  subtasks?: { title: string; description?: string }[];
+}
+
+/**
+ * Create a batch of tasks (Owner only, FR12/FR13)
+ */
+export async function createTaskBatch(data: {
+  projectId: string;
+  assignedTo: string;
+  isSequential: boolean;
+  tasks: TaskInput[];
+}) {
+  const { profile, supabase } = await requireOwner();
+
+  // Validate the assignee is a member of the project (or is the owner)
+  if (data.assignedTo !== profile.id) {
+    const { data: membership } = await supabase
+      .from('project_members')
+      .select('id')
+      .eq('project_id', data.projectId)
+      .eq('user_id', data.assignedTo)
+      .single();
+
+    if (!membership) {
+      return { error: 'The selected user is not a member of this project.' };
+    }
+  }
+
+  // Get the current max order_index for top-level tasks in this project
+  const { data: existingTasks } = await supabase
+    .from('tasks')
+    .select('order_index')
+    .eq('project_id', data.projectId)
+    .is('parent_task_id', null)
+    .order('order_index', { ascending: false })
+    .limit(1);
+
+  let nextOrderIndex = (existingTasks?.[0]?.order_index ?? -1) + 1;
+
+  const createdTaskIds: string[] = [];
+
+  for (const task of data.tasks) {
+    // Insert parent task
+    const { data: parentTask, error: parentError } = await supabase
+      .from('tasks')
+      .insert({
+        project_id: data.projectId,
+        assigned_to: data.assignedTo,
+        title: task.title,
+        description: task.description || null,
+        is_sequential: data.isSequential,
+        order_index: nextOrderIndex++,
+      })
+      .select()
+      .single();
+
+    if (parentError) return { error: parentError.message };
+    createdTaskIds.push(parentTask.id);
+
+    // Insert subtasks if any
+    if (task.subtasks && task.subtasks.length > 0) {
+      const subtaskRows = task.subtasks.map((st, idx) => ({
+        project_id: data.projectId,
+        parent_task_id: parentTask.id,
+        assigned_to: data.assignedTo,
+        title: st.title,
+        description: st.description || null,
+        is_sequential: data.isSequential,
+        order_index: idx,
+      }));
+
+      const { error: subError } = await supabase
+        .from('tasks')
+        .insert(subtaskRows);
+
+      if (subError) return { error: subError.message };
+    }
+  }
+
+  // Send notification email to assignee (if not self-assigning)
+  if (data.assignedTo !== profile.id) {
+    const admin = createAdminClient();
+
+    const { data: assigneeProfile } = await admin
+      .from('profiles')
+      .select('email, display_name')
+      .eq('id', data.assignedTo)
+      .single();
+
+    const { data: project } = await admin
+      .from('projects')
+      .select('name')
+      .eq('id', data.projectId)
+      .single();
+
+    if (assigneeProfile && project) {
+      // Create in-app notification
+      await admin.from('notifications').insert({
+        user_id: data.assignedTo,
+        type: 'task_assigned',
+        title: `New tasks assigned in ${project.name}`,
+        message: `${profile.display_name} assigned you ${data.tasks.length} task(s).`,
+        project_id: data.projectId,
+        task_id: createdTaskIds[0] || null,
+      });
+
+      // Send email notification
+      try {
+        await sendEmail({
+          to: assigneeProfile.email,
+          subject: `New Task Assigned — ${project.name}`,
+          html: taskAssignmentEmailHtml(
+            project.name,
+            data.tasks.length === 1
+              ? data.tasks[0].title
+              : `${data.tasks.length} tasks`,
+            profile.display_name,
+            false
+          ),
+        });
+      } catch (e) {
+        // Email failure shouldn't block task creation
+        console.error('Failed to send assignment email:', e);
+      }
+    }
+  }
+
+  revalidatePath(`/projects/${data.projectId}`);
+  return { success: true };
+}
+
+/**
+ * Toggle task status (check/uncheck) — Assignee or Owner (FR16)
+ */
+export async function toggleTaskStatus(
+  taskId: string,
+  newStatus: 'pending' | 'completed'
+) {
+  const { user, profile, supabase } = await getCallerWithRole();
+
+  // Fetch the task
+  const { data: task } = await supabase
+    .from('tasks')
+    .select('*')
+    .eq('id', taskId)
+    .single();
+
+  if (!task) return { error: 'Task not found.' };
+
+  // Check permission: only assignee or owner
+  if (task.assigned_to !== user.id && !profile.is_owner) {
+    return { error: 'You can only check/uncheck tasks assigned to you.' };
+  }
+
+  // Update the task
+  const updateData: Record<string, any> = {
+    status: newStatus,
+  };
+
+  if (newStatus === 'completed') {
+    updateData.completed_at = new Date().toISOString();
+    updateData.completed_by = user.id;
+  } else {
+    updateData.completed_at = null;
+    updateData.completed_by = null;
+  }
+
+  const { error } = await supabase
+    .from('tasks')
+    .update(updateData)
+    .eq('id', taskId);
+
+  if (error) return { error: error.message };
+
+  revalidatePath(`/projects/${task.project_id}`);
+  return { success: true };
+}
+
+/**
+ * Edit task title/description (Owner only, FR20)
+ */
+export async function editTask(
+  taskId: string,
+  data: { title?: string; description?: string }
+) {
+  const { supabase } = await requireOwner();
+
+  const updateData: Record<string, any> = {};
+  if (data.title !== undefined) updateData.title = data.title;
+  if (data.description !== undefined) updateData.description = data.description || null;
+
+  const { data: task } = await supabase
+    .from('tasks')
+    .select('project_id')
+    .eq('id', taskId)
+    .single();
+
+  if (!task) return { error: 'Task not found.' };
+
+  const { error } = await supabase
+    .from('tasks')
+    .update(updateData)
+    .eq('id', taskId);
+
+  if (error) return { error: error.message };
+
+  revalidatePath(`/projects/${task.project_id}`);
+  return { success: true };
+}
+
+/**
+ * Reassign a task to a different collaborator (Owner only, FR21)
+ */
+export async function reassignTask(taskId: string, newAssigneeId: string) {
+  const { profile, supabase } = await requireOwner();
+
+  const { data: task } = await supabase
+    .from('tasks')
+    .select('*, projects(name)')
+    .eq('id', taskId)
+    .single();
+
+  if (!task) return { error: 'Task not found.' };
+
+  const oldAssignee = task.assigned_to;
+
+  const { error } = await supabase
+    .from('tasks')
+    .update({ assigned_to: newAssigneeId })
+    .eq('id', taskId);
+
+  if (error) return { error: error.message };
+
+  // Also reassign subtasks
+  await supabase
+    .from('tasks')
+    .update({ assigned_to: newAssigneeId })
+    .eq('parent_task_id', taskId);
+
+  // Send notification to new assignee
+  if (newAssigneeId !== profile.id) {
+    const admin = createAdminClient();
+
+    const { data: assigneeProfile } = await admin
+      .from('profiles')
+      .select('email, display_name')
+      .eq('id', newAssigneeId)
+      .single();
+
+    if (assigneeProfile) {
+      await admin.from('notifications').insert({
+        user_id: newAssigneeId,
+        type: 'task_reassigned',
+        title: `Task reassigned in ${(task as any).projects?.name || 'a project'}`,
+        message: `${profile.display_name} reassigned "${task.title}" to you.`,
+        project_id: task.project_id,
+        task_id: taskId,
+      });
+
+      try {
+        await sendEmail({
+          to: assigneeProfile.email,
+          subject: `Task Reassigned — ${(task as any).projects?.name || 'ColabWithHasan'}`,
+          html: taskAssignmentEmailHtml(
+            (task as any).projects?.name || 'Unknown Project',
+            task.title,
+            profile.display_name,
+            true
+          ),
+        });
+      } catch (e) {
+        console.error('Failed to send reassignment email:', e);
+      }
+    }
+  }
+
+  revalidatePath(`/projects/${task.project_id}`);
+  return { success: true };
+}
+
+/**
+ * Delete a task (Owner only, FR22) — cascades to subtasks + comments
+ */
+export async function deleteTask(taskId: string) {
+  try {
+    const { admin } = await requireOwner();
+
+    const { data: task } = await admin
+      .from('tasks')
+      .select('project_id')
+      .eq('id', taskId)
+      .single();
+
+    if (!task) return { error: 'Task not found.' };
+
+    const { error } = await admin.from('tasks').delete().eq('id', taskId);
+
+    if (error) return { error: error.message };
+
+    revalidatePath(`/projects/${task.project_id}`);
+    return { success: true };
+  } catch (err: any) {
+    console.error('deleteTask error:', err);
+    return { error: err.message || 'Failed to delete task.' };
+  }
+}
+
+/**
+ * Reset task progress (Owner only, FR20)
+ */
+export async function resetTaskProgress(taskId: string) {
+  const { admin } = await requireOwner();
+
+  const { data: task } = await admin
+    .from('tasks')
+    .select('project_id')
+    .eq('id', taskId)
+    .single();
+
+  if (!task) return { error: 'Task not found.' };
+
+  // Reset the task and trigger will handle sequential re-lock
+  const { error } = await admin
+    .from('tasks')
+    .update({
+      status: 'pending',
+      completed_at: null,
+      completed_by: null,
+    })
+    .eq('id', taskId);
+
+  if (error) return { error: error.message };
+
+  // Also reset subtasks
+  await admin
+    .from('tasks')
+    .update({
+      status: 'pending',
+      completed_at: null,
+      completed_by: null,
+    })
+    .eq('parent_task_id', taskId);
+
+  revalidatePath(`/projects/${task.project_id}`);
+  return { success: true };
+}
+
+// ---- Comment Actions ----
+
+/**
+ * Add a comment to a task (Assignee or Owner, FR19)
+ */
+export async function addComment(taskId: string, body: string) {
+  const { user, profile, admin } = await getCallerWithRole();
+
+  // Check permission: only assignee or owner
+  const { data: task } = await admin
+    .from('tasks')
+    .select('assigned_to, project_id')
+    .eq('id', taskId)
+    .single();
+
+  if (!task) return { error: 'Task not found.' };
+
+  if (task.assigned_to !== user.id && !profile.is_owner) {
+    return { error: 'Only the assigned collaborator or the Owner can comment on this task.' };
+  }
+
+  const { error } = await admin.from('comments').insert({
+    task_id: taskId,
+    user_id: user.id,
+    body: body.trim(),
+  });
+
+  if (error) return { error: error.message };
+
+  revalidatePath(`/projects/${task.project_id}`);
+  return { success: true };
+}
+
+/**
+ * Edit a comment (Author or Owner)
+ */
+export async function editComment(commentId: string, body: string) {
+  try {
+    const { user, profile, admin } = await getCallerWithRole();
+
+    const { data: comment } = await admin
+      .from('comments')
+      .select('user_id, task_id, tasks(project_id)')
+      .eq('id', commentId)
+      .single();
+
+    if (!comment) return { error: 'Comment not found.' };
+
+    if (comment.user_id !== user.id && !profile.is_owner) {
+      return { error: 'Unauthorized: You can only edit your own comments.' };
+    }
+
+    const { error } = await admin
+      .from('comments')
+      .update({
+        body: body.trim(),
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', commentId);
+
+    if (error) return { error: error.message };
+
+    const projectId = (comment as any).tasks?.project_id;
+    if (projectId) revalidatePath(`/projects/${projectId}`);
+
+    return { success: true };
+  } catch (err: any) {
+    console.error('editComment error:', err);
+    return { error: err.message || 'Failed to edit comment.' };
+  }
+}
+
+/**
+ * Delete a comment (Author or Owner)
+ */
+export async function deleteComment(commentId: string) {
+  try {
+    const { user, profile, admin } = await getCallerWithRole();
+
+    const { data: comment } = await admin
+      .from('comments')
+      .select('user_id, task_id, tasks(project_id)')
+      .eq('id', commentId)
+      .single();
+
+    if (!comment) return { error: 'Comment not found.' };
+
+    if (comment.user_id !== user.id && !profile.is_owner) {
+      return { error: 'Unauthorized: You can only delete your own comments.' };
+    }
+
+    const { error } = await admin.from('comments').delete().eq('id', commentId);
+
+    if (error) return { error: error.message };
+
+    const projectId = (comment as any).tasks?.project_id;
+    if (projectId) revalidatePath(`/projects/${projectId}`);
+
+    return { success: true };
+  } catch (err: any) {
+    console.error('deleteComment error:', err);
+    return { error: err.message || 'Failed to delete comment.' };
+  }
+}

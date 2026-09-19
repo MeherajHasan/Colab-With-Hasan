@@ -16,13 +16,26 @@
 # next.js
 /.next/
 /out/
+.turbo
 
 # production
 /build
 
-# misc
+# misc & OS
 .DS_Store
 *.pem
+*.log
+
+# IDE & Editor files
+.vscode/
+.idea/
+*.sublime-project
+*.sublime-workspace
+
+# AI agent & skill folders
+skills/
+.agents/
+CLAUDE.md
 
 # debug
 npm-debug.log*
@@ -30,8 +43,9 @@ yarn-debug.log*
 yarn-error.log*
 .pnpm-debug.log*
 
-# env files (can opt-in for committing if needed)
+# env files (exclude secrets, allow example)
 .env*
+!.env.example
 
 # vercel
 .vercel

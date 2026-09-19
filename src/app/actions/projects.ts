@@ -1,0 +1,276 @@
+'use server';
+
+import { createClient } from '@/lib/supabase/server';
+import { createAdminClient } from '@/lib/supabase/admin';
+import { revalidatePath } from 'next/cache';
+
+// ---- Helpers ----
+
+async function requireOwner() {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  if (!user) throw new Error('Not authenticated.');
+
+  const admin = createAdminClient();
+  const { data: profile } = await admin
+    .from('profiles')
+    .select('*')
+    .eq('id', user.id)
+    .single();
+
+  if (!profile || !profile.is_owner) {
+    throw new Error('Unauthorized: Owner access required.');
+  }
+
+  return { user, profile, supabase, admin };
+}
+
+// ---- Project Actions ----
+
+export async function createProject(data: {
+  name: string;
+  description?: string;
+  targetVenue: string;
+  journalTier?: string;
+  venueName?: string;
+  overleafLink: string;
+  collaboratorIds?: string[];
+}) {
+  try {
+    const { user, admin } = await requireOwner();
+
+    const insertPayload: Record<string, any> = {
+      name: data.name,
+      description: data.description || null,
+      target_venue: data.targetVenue,
+      overleaf_link: data.overleafLink,
+      owner_id: user.id,
+      published_venue_name: data.venueName || null,
+    };
+
+    if (data.journalTier) {
+      insertPayload.journal_tier = data.journalTier;
+    }
+
+    let { data: project, error } = await admin
+      .from('projects')
+      .insert(insertPayload)
+      .select()
+      .single();
+
+    if (error && error.message.includes('journal_tier')) {
+      delete insertPayload.journal_tier;
+      if (!insertPayload.published_venue_name && data.journalTier) {
+        insertPayload.published_venue_name = data.journalTier;
+      }
+      const res = await admin.from('projects').insert(insertPayload).select().single();
+      project = res.data;
+      error = res.error;
+    }
+
+    if (error && error.message.includes('projects_target_venue_check')) {
+      const fallbackVenueMap: Record<string, string> = {
+        'International Conferences': 'International Conference',
+        'International Journals': 'Journal',
+        'A* Conferences': 'A* Conference',
+      };
+      if (fallbackVenueMap[insertPayload.target_venue]) {
+        insertPayload.target_venue = fallbackVenueMap[insertPayload.target_venue];
+        const res = await admin.from('projects').insert(insertPayload).select().single();
+        project = res.data;
+        error = res.error;
+      }
+    }
+
+    if (error) return { error: error.message };
+
+    // Add collaborators if any
+    if (data.collaboratorIds && data.collaboratorIds.length > 0) {
+      const memberRows = data.collaboratorIds.map((userId) => ({
+        project_id: project.id,
+        user_id: userId,
+      }));
+
+      await admin.from('project_members').insert(memberRows);
+    }
+
+    revalidatePath('/dashboard');
+    return { success: true, projectId: project.id };
+  } catch (err: any) {
+    console.error('createProject error:', err);
+    return { error: err.message || 'Failed to create project.' };
+  }
+}
+
+export async function editProject(
+  projectId: string,
+  data: {
+    name?: string;
+    description?: string;
+    targetVenue?: string;
+    journalTier?: string;
+    overleafLink?: string;
+    status?: string;
+    publishedVenueName?: string;
+    publicationLink?: string;
+  }
+) {
+  try {
+    const { admin } = await requireOwner();
+
+    const updateData: Record<string, any> = {};
+    if (data.name !== undefined) updateData.name = data.name;
+    if (data.description !== undefined) updateData.description = data.description || null;
+    if (data.targetVenue !== undefined) updateData.target_venue = data.targetVenue;
+    if (data.journalTier !== undefined) {
+      updateData.journal_tier = data.journalTier || null;
+    }
+    if (data.overleafLink !== undefined) updateData.overleaf_link = data.overleafLink;
+    if (data.status !== undefined) updateData.status = data.status;
+    if (data.publishedVenueName !== undefined)
+      updateData.published_venue_name = data.publishedVenueName || null;
+    if (data.publicationLink !== undefined)
+      updateData.publication_link = data.publicationLink || null;
+
+    let { error } = await admin
+      .from('projects')
+      .update(updateData)
+      .eq('id', projectId);
+
+    if (error && error.message.includes('journal_tier')) {
+      delete updateData.journal_tier;
+      if (!updateData.published_venue_name && data.journalTier) {
+        updateData.published_venue_name = data.journalTier;
+      }
+      const res = await admin.from('projects').update(updateData).eq('id', projectId);
+      error = res.error;
+    }
+
+    if (error && error.message.includes('projects_target_venue_check')) {
+      const fallbackVenueMap: Record<string, string> = {
+        'International Conferences': 'International Conference',
+        'International Journals': 'Journal',
+        'A* Conferences': 'A* Conference',
+      };
+      if (updateData.target_venue && fallbackVenueMap[updateData.target_venue]) {
+        updateData.target_venue = fallbackVenueMap[updateData.target_venue];
+        const res = await admin.from('projects').update(updateData).eq('id', projectId);
+        error = res.error;
+      }
+    }
+
+    if (error) return { error: error.message };
+
+    revalidatePath(`/projects/${projectId}`);
+    revalidatePath('/dashboard');
+    return { success: true };
+  } catch (err: any) {
+    console.error('editProject error:', err);
+    return { error: err.message || 'Failed to update project.' };
+  }
+}
+
+export async function addCollaborator(projectId: string, userId: string) {
+  try {
+    const { admin } = await requireOwner();
+
+    const { error } = await admin.from('project_members').insert({
+      project_id: projectId,
+      user_id: userId,
+    });
+
+    if (error) {
+      if (error.message.includes('duplicate')) {
+        return { error: 'This user is already a member of this project.' };
+      }
+      return { error: error.message };
+    }
+
+    revalidatePath(`/projects/${projectId}`);
+    revalidatePath('/dashboard');
+    return { success: true };
+  } catch (err: any) {
+    console.error('addCollaborator error:', err);
+    return { error: err.message || 'Failed to add collaborator.' };
+  }
+}
+
+export async function removeCollaborator(projectId: string, userId: string) {
+  try {
+    const { admin } = await requireOwner();
+
+    // Remove membership
+    await admin
+      .from('project_members')
+      .delete()
+      .eq('project_id', projectId)
+      .eq('user_id', userId);
+
+    // Unassign their tasks (FR9a)
+    await admin
+      .from('tasks')
+      .update({ assigned_to: null })
+      .eq('project_id', projectId)
+      .eq('assigned_to', userId);
+
+    revalidatePath(`/projects/${projectId}`);
+    revalidatePath('/dashboard');
+    return { success: true };
+  } catch (err: any) {
+    console.error('removeCollaborator error:', err);
+    return { error: err.message || 'Failed to remove collaborator.' };
+  }
+}
+
+export async function archiveProject(projectId: string) {
+  try {
+    const { admin } = await requireOwner();
+
+    await admin
+      .from('projects')
+      .update({ archived_at: new Date().toISOString() })
+      .eq('id', projectId);
+
+    revalidatePath('/dashboard');
+    return { success: true };
+  } catch (err: any) {
+    console.error('archiveProject error:', err);
+    return { error: err.message || 'Failed to archive project.' };
+  }
+}
+
+export async function unarchiveProject(projectId: string) {
+  try {
+    const { admin } = await requireOwner();
+
+    await admin
+      .from('projects')
+      .update({ archived_at: null })
+      .eq('id', projectId);
+
+    revalidatePath('/dashboard');
+    return { success: true };
+  } catch (err: any) {
+    console.error('unarchiveProject error:', err);
+    return { error: err.message || 'Failed to unarchive project.' };
+  }
+}
+
+export async function deleteProject(projectId: string) {
+  try {
+    const { admin } = await requireOwner();
+
+    const { error } = await admin.from('projects').delete().eq('id', projectId);
+
+    if (error) return { error: error.message };
+
+    revalidatePath('/dashboard');
+    return { success: true };
+  } catch (err: any) {
+    console.error('deleteProject error:', err);
+    return { error: err.message || 'Failed to delete project.' };
+  }
+}
