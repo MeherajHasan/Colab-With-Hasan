@@ -31,6 +31,7 @@ export function Navbar({ user, unreadCount = 0 }: NavbarProps) {
           <div className="flex items-center gap-6">
             <Link
               href="/dashboard"
+              prefetch={true}
               className="text-base font-semibold text-text-primary tracking-tight hover:text-accent transition-colors"
             >
               ColabWithHasan
@@ -126,6 +127,7 @@ function NavLink({
   return (
     <Link
       href={href}
+      prefetch={true}
       className={`flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius)] text-sm font-medium transition-colors ${
         active
           ? 'bg-bg-elevated text-text-primary'

@@ -52,44 +52,32 @@ export default async function AdminUsersPage() {
 
   const admin = createAdminClient();
 
-  // Fetch profile
-  const { data: profile } = await admin
-    .from('profiles')
-    .select('*')
-    .eq('id', user.id)
-    .single();
+  // Parallelize all admin users queries
+  const [profileRes, allProfilesRes, membershipsRes, unreadCountRes] = await Promise.all([
+    admin.from('profiles').select('*').eq('id', user.id).single(),
+    admin.from('profiles').select('*').order('created_at', { ascending: false }),
+    admin.from('project_members').select('user_id, project_id, projects(name)'),
+    admin.from('notifications').select('*', { count: 'exact', head: true }).eq('user_id', user.id).is('read_at', null),
+  ]);
 
+  const profile = profileRes.data;
   if (!profile) redirect('/login');
 
   // Only Owner can access this page
   if (!profile.is_owner) notFound();
 
-  // Fetch all users (including Owner)
-  const { data: allProfiles } = await admin
-    .from('profiles')
-    .select('*')
-    .order('created_at', { ascending: false });
-
-  // Fetch project memberships for each user
-  const { data: memberships } = await admin
-    .from('project_members')
-    .select('user_id, project_id, projects(name)');
+  const allProfiles = allProfilesRes.data || [];
+  const memberships = membershipsRes.data || [];
+  const unreadCount = unreadCountRes.count || 0;
 
   // Build user data with project names
-  const users = (allProfiles || []).map((p) => ({
+  const users = allProfiles.map((p) => ({
     ...p,
-    projects: (memberships || [])
+    projects: memberships
       .filter((m) => m.user_id === p.id)
       .map((m) => (m as any).projects?.name)
       .filter(Boolean),
   }));
-
-  // Unread notifications
-  const { count: unreadCount } = await admin
-    .from('notifications')
-    .select('*', { count: 'exact', head: true })
-    .eq('user_id', user.id)
-    .is('read_at', null);
 
   return (
     <>

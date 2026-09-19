@@ -314,7 +314,8 @@ export async function reactivateUser(userId: string) {
  */
 export async function deleteUser(userId: string) {
   try {
-    const { admin, user: caller } = await requireOwner();
+    const caller = await requireOwner();
+    const admin = createAdminClient();
 
     if (caller.id === userId) {
       return { error: 'You cannot delete the owner account.' };
