@@ -62,7 +62,15 @@ export function ProjectDetailContent({
   // Sync state when props update
   useEffect(() => {
     setTaskList(tasks);
+    setSelectedTask((prev) => (prev ? tasks.find((t) => t.id === prev.id) || null : null));
   }, [tasks]);
+
+  const handleUpdateTask = (taskId: string, updates: Partial<Task>) => {
+    setTaskList((prev) =>
+      prev.map((t) => (t.id === taskId ? { ...t, ...updates } : t))
+    );
+    setSelectedTask((prev) => (prev && prev.id === taskId ? { ...prev, ...updates } : prev));
+  };
 
   // Real-time synchronization via Supabase channel
   useEffect(() => {
@@ -404,6 +412,7 @@ export function ProjectDetailContent({
           currentUser={currentUser}
           projectId={project.id}
           onClose={() => setSelectedTask(null)}
+          onUpdateTask={handleUpdateTask}
         />
       )}
 

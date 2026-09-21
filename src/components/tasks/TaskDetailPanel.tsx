@@ -35,6 +35,7 @@ interface TaskDetailPanelProps {
   currentUser: Profile;
   projectId: string;
   onClose: () => void;
+  onUpdateTask?: (taskId: string, updates: Partial<Task>) => void;
 }
 
 export function TaskDetailPanel({
@@ -44,7 +45,10 @@ export function TaskDetailPanel({
   currentUser,
   projectId,
   onClose,
+  onUpdateTask,
 }: TaskDetailPanelProps) {
+  const [currentTitle, setCurrentTitle] = useState(task.title);
+  const [currentDesc, setCurrentDesc] = useState(task.description || '');
   const [comments, setComments] = useState<(Comment & { profile?: Profile })[]>([]);
   const [loadingComments, setLoadingComments] = useState(true);
   const [commentText, setCommentText] = useState('');
@@ -55,10 +59,18 @@ export function TaskDetailPanel({
   const [editingTitle, setEditingTitle] = useState(false);
   const [editTitle, setEditTitle] = useState(task.title);
   const [editDesc, setEditDesc] = useState(task.description || '');
+  const [savingEdit, setSavingEdit] = useState(false);
   const [showReassign, setShowReassign] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [showResetConfirm, setShowResetConfirm] = useState(false);
   const router = useRouter();
+
+  useEffect(() => {
+    setCurrentTitle(task.title);
+    setCurrentDesc(task.description || '');
+    setEditTitle(task.title);
+    setEditDesc(task.description || '');
+  }, [task.id, task.title, task.description]);
 
   const isOwner = currentUser.is_owner;
   const isAssignee = task.assigned_to === currentUser.id;
@@ -113,12 +125,36 @@ export function TaskDetailPanel({
   }
 
   async function handleSaveEdit() {
-    await editTask(task.id, { title: editTitle, description: editDesc });
+    if (!editTitle.trim()) return;
+    const newTitle = editTitle.trim();
+    const newDesc = editDesc.trim();
+    setSavingEdit(true);
+
+    // 1. Instant optimistic update inside panel
+    setCurrentTitle(newTitle);
+    setCurrentDesc(newDesc);
     setEditingTitle(false);
-    router.refresh();
+
+    // 2. Instant optimistic update in parent (updates task list + selectedTask)
+    onUpdateTask?.(task.id, { title: newTitle, description: newDesc });
+
+    // 3. Persist to server
+    const result = await editTask(task.id, { title: newTitle, description: newDesc });
+    setSavingEdit(false);
+
+    if (result.error) {
+      // Revert on error
+      setCurrentTitle(task.title);
+      setCurrentDesc(task.description || '');
+      onUpdateTask?.(task.id, { title: task.title, description: task.description });
+      console.error(result.error);
+    } else {
+      router.refresh();
+    }
   }
 
   async function handleReassign(newUserId: string) {
+    onUpdateTask?.(task.id, { assigned_to: newUserId });
     await reassignTask(task.id, newUserId);
     setShowReassign(false);
     router.refresh();
@@ -212,6 +248,7 @@ export function TaskDetailPanel({
                     value={editTitle}
                     onChange={(e) => setEditTitle(e.target.value)}
                     className="text-lg font-semibold"
+                    autoFocus
                   />
                   <textarea
                     rows={3}
@@ -223,12 +260,18 @@ export function TaskDetailPanel({
                     <button
                       className="btn btn-primary btn-sm"
                       onClick={handleSaveEdit}
+                      disabled={savingEdit || !editTitle.trim()}
                     >
-                      Save
+                      {savingEdit ? 'Saving…' : 'Save'}
                     </button>
                     <button
                       className="btn btn-secondary btn-sm"
-                      onClick={() => setEditingTitle(false)}
+                      onClick={() => {
+                        setEditTitle(currentTitle);
+                        setEditDesc(currentDesc);
+                        setEditingTitle(false);
+                      }}
+                      disabled={savingEdit}
                     >
                       Cancel
                     </button>
@@ -238,20 +281,24 @@ export function TaskDetailPanel({
                 <div>
                   <div className="flex items-start gap-2">
                     <h3 className="text-lg font-semibold text-text-primary flex-1">
-                      {task.title}
+                      {currentTitle}
                     </h3>
                     {isOwner && (
                       <button
                         className="btn btn-icon btn-ghost flex-shrink-0"
-                        onClick={() => setEditingTitle(true)}
+                        onClick={() => {
+                          setEditTitle(currentTitle);
+                          setEditDesc(currentDesc);
+                          setEditingTitle(true);
+                        }}
                       >
                         <Edit3 size={14} />
                       </button>
                     )}
                   </div>
-                  {task.description && (
+                  {currentDesc && (
                     <p className="text-sm text-text-secondary mt-2">
-                      {task.description}
+                      {currentDesc}
                     </p>
                   )}
                 </div>
