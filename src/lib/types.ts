@@ -22,7 +22,12 @@ export type TaskStatus = 'pending' | 'completed';
 
 export type OtpPurpose = 'password_reset' | 'invite_setup';
 
-export type NotificationType = 'task_assigned' | 'task_reassigned';
+export type NotificationType =
+  | 'task_assigned'
+  | 'task_reassigned'
+  | 'task_completed'
+  | 'task_reopened'
+  | 'new_comment';
 
 // ---- Database row types ----
 

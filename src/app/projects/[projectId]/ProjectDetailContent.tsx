@@ -27,7 +27,7 @@ import {
   deleteProject,
   removeCollaborator,
 } from '@/app/actions/projects';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { createClient } from '@/lib/supabase/client';
 import type { Profile, Project, Task } from '@/lib/types';
@@ -58,6 +58,19 @@ export function ProjectDetailContent({
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [removingMember, setRemovingMember] = useState<Profile | null>(null);
   const router = useRouter();
+  const searchParams = useSearchParams();
+
+  // Auto-open task if navigated via notification link (?taskId=...)
+  useEffect(() => {
+    const taskIdParam = searchParams.get('taskId');
+    if (taskIdParam && taskList.length > 0) {
+      const target = taskList.find((t) => t.id === taskIdParam);
+      if (target) {
+        // If it's a subtask, select parent task if preferred, or select target directly
+        setSelectedTask(target);
+      }
+    }
+  }, [searchParams, taskList]);
 
   // Sync state when props update
   useEffect(() => {

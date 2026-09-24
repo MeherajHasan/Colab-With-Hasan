@@ -30,6 +30,7 @@ export default async function AdminUsersPage() {
         <SetupBanner />
         <Navbar
           user={{
+            id: mockOwnerProfile.id,
             display_name: mockOwnerProfile.display_name,
             email: mockOwnerProfile.email,
             is_owner: true,
@@ -83,6 +84,7 @@ export default async function AdminUsersPage() {
     <>
       <Navbar
         user={{
+          id: profile.id,
           display_name: profile.display_name,
           email: profile.email,
           is_owner: profile.is_owner,

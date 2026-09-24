@@ -4,6 +4,7 @@ import { createClient } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { revalidatePath } from 'next/cache';
 import { sendEmail, taskAssignmentEmailHtml } from '@/lib/email';
+import { createInAppNotification } from '@/app/actions/notifications';
 
 // ---- Helpers ----
 
@@ -136,13 +137,13 @@ export async function createTaskBatch(data: {
 
     if (assigneeProfile && project) {
       // Create in-app notification
-      await admin.from('notifications').insert({
-        user_id: data.assignedTo,
+      await createInAppNotification({
+        userId: data.assignedTo,
         type: 'task_assigned',
         title: `New tasks assigned in ${project.name}`,
         message: `${profile.display_name} assigned you ${data.tasks.length} task(s).`,
-        project_id: data.projectId,
-        task_id: createdTaskIds[0] || null,
+        projectId: data.projectId,
+        taskId: createdTaskIds[0] || null,
       });
 
       // Send email notification in background (non-blocking)
@@ -230,6 +231,59 @@ export async function toggleTaskStatus(
     await query;
   }
 
+  // Send in-app notification
+  try {
+    const admin = createAdminClient();
+    if (newStatus === 'completed') {
+      // If completed by a collaborator, notify the owner
+      if (!profile.is_owner) {
+        const { data: owners } = await admin
+          .from('profiles')
+          .select('id')
+          .eq('is_owner', true);
+
+        const { data: proj } = await admin
+          .from('projects')
+          .select('name')
+          .eq('id', task.project_id)
+          .single();
+
+        if (owners) {
+          for (const owner of owners) {
+            await createInAppNotification({
+              userId: owner.id,
+              type: 'task_completed',
+              title: `Task completed: ${task.title}`,
+              message: `${profile.display_name} completed "${task.title}"${proj ? ` in ${proj.name}` : ''}.`,
+              projectId: task.project_id,
+              taskId: task.id,
+            });
+          }
+        }
+      }
+    } else if (newStatus === 'pending') {
+      // If owner unchecks/reopens a task assigned to someone else
+      if (profile.is_owner && task.assigned_to && task.assigned_to !== user.id) {
+        const { data: proj } = await admin
+          .from('projects')
+          .select('name')
+          .eq('id', task.project_id)
+          .single();
+
+        await createInAppNotification({
+          userId: task.assigned_to,
+          type: 'task_reopened',
+          title: `Task reopened: ${task.title}`,
+          message: `${profile.display_name} reopened task "${task.title}"${proj ? ` in ${proj.name}` : ''}.`,
+          projectId: task.project_id,
+          taskId: task.id,
+        });
+      }
+    }
+  } catch (notifErr) {
+    console.error('Failed to send status toggle notification:', notifErr);
+  }
+
   revalidatePath(`/projects/${task.project_id}`);
   return { success: true };
 }
@@ -306,13 +360,13 @@ export async function reassignTask(taskId: string, newAssigneeId: string) {
       .single();
 
     if (assigneeProfile) {
-      await admin.from('notifications').insert({
-        user_id: newAssigneeId,
+      await createInAppNotification({
+        userId: newAssigneeId,
         type: 'task_reassigned',
         title: `Task reassigned in ${(task as any).projects?.name || 'a project'}`,
         message: `${profile.display_name} reassigned "${task.title}" to you.`,
-        project_id: task.project_id,
-        task_id: taskId,
+        projectId: task.project_id,
+        taskId: taskId,
       });
 
       try {
@@ -414,7 +468,7 @@ export async function addComment(taskId: string, body: string) {
   // Check permission: only assignee or owner
   const { data: task } = await admin
     .from('tasks')
-    .select('assigned_to, project_id')
+    .select('assigned_to, project_id, title')
     .eq('id', taskId)
     .single();
 
@@ -431,6 +485,52 @@ export async function addComment(taskId: string, body: string) {
   });
 
   if (error) return { error: error.message };
+
+  // Notify relevant users (Assignee, Owner, Previous commenters)
+  try {
+    const recipients = new Set<string>();
+
+    // 1. If author is not the assignee and task is assigned
+    if (task.assigned_to && task.assigned_to !== user.id) {
+      recipients.add(task.assigned_to);
+    }
+
+    // 2. If author is not an owner, notify the owner(s)
+    if (!profile.is_owner) {
+      const { data: owners } = await admin
+        .from('profiles')
+        .select('id')
+        .eq('is_owner', true);
+      owners?.forEach((o) => {
+        if (o.id !== user.id) recipients.add(o.id);
+      });
+    }
+
+    // 3. Notify previous commenters on this task (replies)
+    const { data: prevComments } = await admin
+      .from('comments')
+      .select('user_id')
+      .eq('task_id', taskId);
+
+    prevComments?.forEach((c) => {
+      if (c.user_id !== user.id) recipients.add(c.user_id);
+    });
+
+    const snippet = body.trim().length > 60 ? `${body.trim().slice(0, 60)}…` : body.trim();
+
+    for (const recipientId of recipients) {
+      await createInAppNotification({
+        userId: recipientId,
+        type: 'new_comment',
+        title: `New comment on "${task.title || 'task'}"`,
+        message: `${profile.display_name}: "${snippet}"`,
+        projectId: task.project_id,
+        taskId: taskId,
+      });
+    }
+  } catch (notifErr) {
+    console.error('Failed to notify comment recipients:', notifErr);
+  }
 
   revalidatePath(`/projects/${task.project_id}`);
   return { success: true };

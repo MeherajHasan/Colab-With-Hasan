@@ -3,10 +3,12 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { ThemeToggle } from '@/components/ui/ThemeToggle';
-import { LogOut, Users, LayoutDashboard, Bell } from 'lucide-react';
+import { LogOut, Users, LayoutDashboard } from 'lucide-react';
+import { NotificationBell } from './NotificationBell';
 
 interface NavbarProps {
   user?: {
+    id?: string;
     display_name: string;
     email: string;
     is_owner: boolean;
@@ -63,20 +65,7 @@ export function Navbar({ user, unreadCount = 0 }: NavbarProps) {
           {/* Right: notifications, theme toggle, user menu */}
           <div className="flex items-center gap-2">
             {user && (
-              <>
-                {/* Notification bell */}
-                <button
-                  className="btn btn-icon btn-ghost relative"
-                  aria-label={`Notifications${unreadCount > 0 ? ` (${unreadCount} unread)` : ''}`}
-                >
-                  <Bell size={18} />
-                  {unreadCount > 0 && (
-                    <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 rounded-full bg-danger text-white text-[10px] font-medium flex items-center justify-center px-1">
-                      {unreadCount > 99 ? '99+' : unreadCount}
-                    </span>
-                  )}
-                </button>
-              </>
+              <NotificationBell currentUser={user} initialUnreadCount={unreadCount} />
             )}
 
             <ThemeToggle />
