@@ -12,6 +12,8 @@ import {
   CheckCheck,
   Loader2,
   FolderPlus,
+  FolderEdit,
+  FileEdit,
 } from 'lucide-react';
 import { getNotifications, markAllNotificationsAsRead, markNotificationAsRead } from '@/app/actions/notifications';
 import { createClient } from '@/lib/supabase/client';
@@ -156,6 +158,10 @@ export function NotificationBell({ currentUser, initialUnreadCount = 0 }: Notifi
         return <UserCheck size={16} className="text-accent flex-shrink-0 mt-0.5" />;
       case 'project_added':
         return <FolderPlus size={16} className="text-accent flex-shrink-0 mt-0.5" />;
+      case 'project_updated':
+        return <FolderEdit size={16} className="text-accent flex-shrink-0 mt-0.5" />;
+      case 'task_updated':
+        return <FileEdit size={16} className="text-accent flex-shrink-0 mt-0.5" />;
       case 'task_assigned':
       default:
         return <ClipboardList size={16} className="text-accent flex-shrink-0 mt-0.5" />;

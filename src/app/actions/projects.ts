@@ -133,7 +133,7 @@ export async function editProject(
   }
 ) {
   try {
-    const { admin } = await requireOwner();
+    const { profile, admin } = await requireOwner();
 
     const updateData: Record<string, any> = {};
     if (data.name !== undefined) updateData.name = data.name;
@@ -177,6 +177,32 @@ export async function editProject(
     }
 
     if (error) return { error: error.message };
+
+    // Notify all collaborators of this project
+    try {
+      const { data: members } = await admin
+        .from('project_members')
+        .select('user_id')
+        .eq('project_id', projectId);
+
+      const projectName = data.name || (await admin.from('projects').select('name').eq('id', projectId).single()).data?.name || 'Project';
+
+      if (members) {
+        for (const member of members) {
+          if (member.user_id !== profile.id) {
+            await createInAppNotification({
+              userId: member.user_id,
+              type: 'project_updated',
+              title: `Project updated: ${projectName}`,
+              message: `${profile.display_name} updated the project details.`,
+              projectId,
+            });
+          }
+        }
+      }
+    } catch (notifErr) {
+      console.error('Failed to notify project collaborators:', notifErr);
+    }
 
     revalidatePath(`/projects/${projectId}`);
     revalidatePath('/dashboard');

@@ -27,8 +27,10 @@ export type NotificationType =
   | 'task_reassigned'
   | 'task_completed'
   | 'task_reopened'
+  | 'task_updated'
   | 'new_comment'
-  | 'project_added';
+  | 'project_added'
+  | 'project_updated';
 
 // ---- Database row types ----
 

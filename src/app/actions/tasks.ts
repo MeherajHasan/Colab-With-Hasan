@@ -295,7 +295,7 @@ export async function editTask(
   taskId: string,
   data: { title?: string; description?: string }
 ) {
-  const { supabase } = await requireOwner();
+  const { profile, supabase } = await requireOwner();
 
   const updateData: Record<string, any> = {};
   if (data.title !== undefined) updateData.title = data.title;
@@ -303,7 +303,7 @@ export async function editTask(
 
   const { data: task } = await supabase
     .from('tasks')
-    .select('project_id')
+    .select('title, description, project_id, assigned_to')
     .eq('id', taskId)
     .single();
 
@@ -315,6 +315,23 @@ export async function editTask(
     .eq('id', taskId);
 
   if (error) return { error: error.message };
+
+  // Notify the assigned collaborator if not self-assigned
+  if (task.assigned_to && task.assigned_to !== profile.id) {
+    try {
+      const taskTitle = data.title || task.title;
+      await createInAppNotification({
+        userId: task.assigned_to,
+        type: 'task_updated',
+        title: `Task updated: ${taskTitle}`,
+        message: `${profile.display_name} updated the details of "${taskTitle}".`,
+        projectId: task.project_id,
+        taskId,
+      });
+    } catch (notifErr) {
+      console.error('Failed to notify assignee on task edit:', notifErr);
+    }
+  }
 
   revalidatePath(`/projects/${task.project_id}`);
   return { success: true };
@@ -421,11 +438,11 @@ export async function deleteTask(taskId: string) {
  * Reset task progress (Owner only, FR20)
  */
 export async function resetTaskProgress(taskId: string) {
-  const { admin } = await requireOwner();
+  const { profile, admin } = await requireOwner();
 
   const { data: task } = await admin
     .from('tasks')
-    .select('project_id')
+    .select('project_id, title, assigned_to')
     .eq('id', taskId)
     .single();
 
@@ -452,6 +469,22 @@ export async function resetTaskProgress(taskId: string) {
       completed_by: null,
     })
     .eq('parent_task_id', taskId);
+
+  // Notify assignee if not the owner
+  if (task.assigned_to && task.assigned_to !== profile.id) {
+    try {
+      await createInAppNotification({
+        userId: task.assigned_to,
+        type: 'task_reopened',
+        title: `Task progress reset: ${task.title}`,
+        message: `${profile.display_name} reset the progress on "${task.title}".`,
+        projectId: task.project_id,
+        taskId,
+      });
+    } catch (notifErr) {
+      console.error('Failed to notify assignee on progress reset:', notifErr);
+    }
+  }
 
   revalidatePath(`/projects/${task.project_id}`);
   return { success: true };
