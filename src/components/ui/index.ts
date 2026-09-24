@@ -5,3 +5,5 @@ export { ProgressBar } from './ProgressBar';
 export { StatusBadge, VenueBadge } from './Badges';
 export { CollaboratorBadge } from './CollaboratorBadge';
 export { SetupBanner } from './SetupBanner';
+export { FormattedText } from './FormattedText';
+export { RichTextarea } from './RichTextarea';

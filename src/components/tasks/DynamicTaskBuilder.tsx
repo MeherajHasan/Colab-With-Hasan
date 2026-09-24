@@ -1,11 +1,12 @@
 'use client';
 
-import { useForm, useFieldArray } from 'react-hook-form';
+import { useForm, useFieldArray, Controller } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, Loader2, Plus, Trash2, ChevronDown, ChevronRight, AlertTriangle } from 'lucide-react';
+import { RichTextarea } from '@/components/ui';
 import { createTaskBatch } from '@/app/actions/tasks';
 import { useRouter } from 'next/navigation';
 import type { Profile } from '@/lib/types';
@@ -327,11 +328,17 @@ function TaskBuilderRow({
           </div>
 
           {/* Description */}
-          <textarea
-            rows={2}
-            placeholder="Description (optional)"
-            className="text-sm"
-            {...register(`tasks.${index}.description`)}
+          <Controller
+            control={control}
+            name={`tasks.${index}.description`}
+            render={({ field }) => (
+              <RichTextarea
+                value={field.value || ''}
+                onChange={field.onChange}
+                placeholder="Description (optional)"
+                minRows={2}
+              />
+            )}
           />
 
           {/* Subtask toggle */}

@@ -13,7 +13,7 @@ import {
   Check,
   Lock,
 } from 'lucide-react';
-import { ConfirmDialog, CollaboratorBadge } from '@/components/ui';
+import { ConfirmDialog, CollaboratorBadge, FormattedText, RichTextarea } from '@/components/ui';
 import {
   toggleTaskStatus,
   editTask,
@@ -250,11 +250,11 @@ export function TaskDetailPanel({
                     className="text-lg font-semibold"
                     autoFocus
                   />
-                  <textarea
-                    rows={3}
+                  <RichTextarea
                     value={editDesc}
-                    onChange={(e) => setEditDesc(e.target.value)}
-                    placeholder="Description (optional)"
+                    onChange={setEditDesc}
+                    placeholder="Description (optional) — Use toolbar or markdown for formatting"
+                    minRows={4}
                   />
                   <div className="flex gap-2">
                     <button
@@ -297,9 +297,9 @@ export function TaskDetailPanel({
                     )}
                   </div>
                   {currentDesc && (
-                    <p className="text-sm text-text-secondary mt-2">
-                      {currentDesc}
-                    </p>
+                    <div className="mt-2.5">
+                      <FormattedText content={currentDesc} />
+                    </div>
                   )}
                 </div>
               )}
@@ -510,9 +510,9 @@ export function TaskDetailPanel({
                           </div>
                         </div>
                       ) : (
-                        <p className="text-sm text-text-secondary pl-8">
-                          {c.body}
-                        </p>
+                        <div className="text-sm text-text-secondary pl-8">
+                          <FormattedText content={c.body} />
+                        </div>
                       )}
                     </div>
                   ))}
