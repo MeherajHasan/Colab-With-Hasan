@@ -3,6 +3,7 @@
 import { createClient } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { revalidatePath } from 'next/cache';
+import { createInAppNotification } from '@/app/actions/notifications';
 
 // ---- Helpers ----
 
@@ -40,7 +41,7 @@ export async function createProject(data: {
   collaboratorIds?: string[];
 }) {
   try {
-    const { user, admin } = await requireOwner();
+    const { user, profile, admin } = await requireOwner();
 
     const insertPayload: Record<string, any> = {
       name: data.name,
@@ -95,6 +96,19 @@ export async function createProject(data: {
       }));
 
       await admin.from('project_members').insert(memberRows);
+
+      // Send in-app notification to each added collaborator
+      for (const collabId of data.collaboratorIds) {
+        if (collabId !== user.id) {
+          await createInAppNotification({
+            userId: collabId,
+            type: 'project_added',
+            title: `Added to project: ${project.name}`,
+            message: `${profile.display_name} added you to "${project.name}".`,
+            projectId: project.id,
+          });
+        }
+      }
     }
 
     revalidatePath('/dashboard');
@@ -175,7 +189,7 @@ export async function editProject(
 
 export async function addCollaborator(projectId: string, userId: string) {
   try {
-    const { admin } = await requireOwner();
+    const { profile, admin } = await requireOwner();
 
     const { error } = await admin.from('project_members').insert({
       project_id: projectId,
@@ -187,6 +201,27 @@ export async function addCollaborator(projectId: string, userId: string) {
         return { error: 'This user is already a member of this project.' };
       }
       return { error: error.message };
+    }
+
+    // Send in-app notification to the added member
+    try {
+      const { data: proj } = await admin
+        .from('projects')
+        .select('name')
+        .eq('id', projectId)
+        .single();
+
+      if (userId !== profile.id) {
+        await createInAppNotification({
+          userId,
+          type: 'project_added',
+          title: `Added to project: ${proj?.name || 'Project'}`,
+          message: `${profile.display_name} added you to "${proj?.name || 'the project'}".`,
+          projectId,
+        });
+      }
+    } catch (notifErr) {
+      console.error('Failed to notify added collaborator:', notifErr);
     }
 
     revalidatePath(`/projects/${projectId}`);
