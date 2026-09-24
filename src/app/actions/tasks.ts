@@ -493,9 +493,13 @@ export async function resetTaskProgress(taskId: string) {
 // ---- Comment Actions ----
 
 /**
- * Add a comment to a task (Assignee or Owner, FR19)
+ * Add a comment or reply to a task (Assignee or Owner, FR19)
  */
-export async function addComment(taskId: string, body: string) {
+export async function addComment(
+  taskId: string,
+  body: string,
+  parentCommentId?: string | null
+) {
   const { user, profile, admin } = await getCallerWithRole();
 
   // Check permission: only assignee or owner
@@ -511,17 +515,52 @@ export async function addComment(taskId: string, body: string) {
     return { error: 'Only the assigned collaborator or the Owner can comment on this task.' };
   }
 
-  const { error } = await admin.from('comments').insert({
+  const commentPayload: Record<string, any> = {
     task_id: taskId,
     user_id: user.id,
     body: body.trim(),
-  });
+  };
+
+  if (parentCommentId) {
+    commentPayload.parent_comment_id = parentCommentId;
+  }
+
+  let { data: newComment, error } = await admin
+    .from('comments')
+    .insert(commentPayload)
+    .select()
+    .single();
+
+  // Graceful fallback if parent_comment_id column does not exist yet in DB
+  if (error && error.message.includes('parent_comment_id')) {
+    delete commentPayload.parent_comment_id;
+    const fallbackRes = await admin
+      .from('comments')
+      .insert(commentPayload)
+      .select()
+      .single();
+    newComment = fallbackRes.data;
+    error = fallbackRes.error;
+  }
 
   if (error) return { error: error.message };
 
-  // Notify relevant users (Assignee, Owner, Previous commenters)
+  // Notify relevant users (Assignee, Owner, Parent author, Previous commenters)
   try {
     const recipients = new Set<string>();
+
+    let parentAuthorId: string | null = null;
+    if (parentCommentId) {
+      const { data: parentComment } = await admin
+        .from('comments')
+        .select('user_id')
+        .eq('id', parentCommentId)
+        .single();
+      if (parentComment && parentComment.user_id !== user.id) {
+        parentAuthorId = parentComment.user_id;
+        recipients.add(parentComment.user_id);
+      }
+    }
 
     // 1. If author is not the assignee and task is assigned
     if (task.assigned_to && task.assigned_to !== user.id) {
@@ -552,10 +591,13 @@ export async function addComment(taskId: string, body: string) {
     const snippet = body.trim().length > 60 ? `${body.trim().slice(0, 60)}…` : body.trim();
 
     for (const recipientId of recipients) {
+      const isDirectReply = recipientId === parentAuthorId;
       await createInAppNotification({
         userId: recipientId,
         type: 'new_comment',
-        title: `New comment on "${task.title || 'task'}"`,
+        title: isDirectReply
+          ? `New reply from ${profile.display_name} on "${task.title || 'task'}"`
+          : `New comment on "${task.title || 'task'}"`,
         message: `${profile.display_name}: "${snippet}"`,
         projectId: task.project_id,
         taskId: taskId,
@@ -566,7 +608,7 @@ export async function addComment(taskId: string, body: string) {
   }
 
   revalidatePath(`/projects/${task.project_id}`);
-  return { success: true };
+  return { success: true, comment: newComment };
 }
 
 /**

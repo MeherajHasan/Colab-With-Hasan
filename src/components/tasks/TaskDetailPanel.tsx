@@ -12,6 +12,8 @@ import {
   Send,
   Check,
   Lock,
+  Reply,
+  CornerDownRight,
 } from 'lucide-react';
 import { ConfirmDialog, CollaboratorBadge, FormattedText, RichTextarea } from '@/components/ui';
 import {
@@ -56,6 +58,9 @@ export function TaskDetailPanel({
   const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
   const [editCommentText, setEditCommentText] = useState('');
   const [savingComment, setSavingComment] = useState(false);
+  const [replyingToId, setReplyingToId] = useState<string | null>(null);
+  const [replyText, setReplyText] = useState('');
+  const [submittingReply, setSubmittingReply] = useState(false);
   const [editingTitle, setEditingTitle] = useState(false);
   const [editTitle, setEditTitle] = useState(task.title);
   const [editDesc, setEditDesc] = useState(task.description || '');
@@ -91,14 +96,14 @@ export function TaskDetailPanel({
         // Attach profile info
         const enriched = data.map((c) => ({
           ...c,
-          profile: members.find((m) => m.id === c.user_id),
+          profile: members.find((m) => m.id === c.user_id) || (c.user_id === currentUser.id ? currentUser : undefined),
         }));
         setComments(enriched);
       }
       setLoadingComments(false);
     }
     fetchComments();
-  }, [task.id, members]);
+  }, [task.id, members, currentUser]);
 
   async function handleAddComment() {
     if (!commentText.trim()) return;
@@ -110,10 +115,11 @@ export function TaskDetailPanel({
       setComments((prev) => [
         ...prev,
         {
-          id: crypto.randomUUID(),
+          id: (result as any).comment?.id || crypto.randomUUID(),
           task_id: task.id,
           user_id: currentUser.id,
           body: commentText.trim(),
+          parent_comment_id: null,
           created_at: new Date().toISOString(),
           updated_at: new Date().toISOString(),
           profile: currentUser,
@@ -122,6 +128,32 @@ export function TaskDetailPanel({
       setCommentText('');
     }
     setSubmittingComment(false);
+  }
+
+  async function handleAddReply(parentId: string) {
+    if (!replyText.trim()) return;
+    setSubmittingReply(true);
+
+    const text = replyText.trim();
+    const result = await addComment(task.id, text, parentId);
+    if (!result.error) {
+      setComments((prev) => [
+        ...prev,
+        {
+          id: (result as any).comment?.id || crypto.randomUUID(),
+          task_id: task.id,
+          user_id: currentUser.id,
+          body: text,
+          parent_comment_id: parentId,
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+          profile: currentUser,
+        },
+      ]);
+      setReplyText('');
+      setReplyingToId(null);
+    }
+    setSubmittingReply(false);
   }
 
   async function handleSaveEdit() {
@@ -194,7 +226,20 @@ export function TaskDetailPanel({
 
   async function handleDeleteComment(commentId: string) {
     await deleteComment(commentId);
-    setComments((prev) => prev.filter((c) => c.id !== commentId));
+    setComments((prev) => {
+      const idsToRemove = new Set<string>([commentId]);
+      let added = true;
+      while (added) {
+        added = false;
+        for (const c of prev) {
+          if (c.parent_comment_id && idsToRemove.has(c.parent_comment_id) && !idsToRemove.has(c.id)) {
+            idsToRemove.add(c.id);
+            added = true;
+          }
+        }
+      }
+      return prev.filter((c) => !idsToRemove.has(c.id));
+    });
   }
 
   async function handleDeleteSubtask(subtaskId: string) {
@@ -428,94 +473,31 @@ export function TaskDetailPanel({
                 </p>
               ) : (
                 <div className="space-y-3">
-                  {comments.map((c) => (
-                    <div
-                      key={c.id}
-                      className="rounded-[var(--radius)] bg-bg-primary p-3"
-                    >
-                      <div className="flex items-center justify-between mb-1">
-                        <div className="flex items-center gap-2">
-                          <CollaboratorBadge
-                            name={c.profile?.display_name || '?'}
-                            size="sm"
-                          />
-                          <span className="text-sm font-medium text-text-primary">
-                            {c.profile?.display_name || 'Unknown'}
-                          </span>
-                          <span className="text-xs text-text-muted">
-                            {new Date(c.created_at).toLocaleDateString('en-US', {
-                              month: 'short',
-                              day: 'numeric',
-                              hour: 'numeric',
-                              minute: '2-digit',
-                            })}
-                            {c.updated_at && c.updated_at !== c.created_at && (
-                              <span className="ml-1 text-[10px] text-text-muted">
-                                (edited)
-                              </span>
-                            )}
-                          </span>
-                        </div>
-
-                        {(isOwner || c.user_id === currentUser.id) && (
-                          <div className="flex items-center gap-1">
-                            <button
-                              type="button"
-                              title="Edit comment"
-                              onClick={() => {
-                                setEditingCommentId(c.id);
-                                setEditCommentText(c.body);
-                              }}
-                              className="p-1 text-text-muted hover:text-text-primary rounded transition-colors"
-                            >
-                              <Edit3 size={13} />
-                            </button>
-                            <button
-                              type="button"
-                              title="Delete comment"
-                              onClick={() => handleDeleteComment(c.id)}
-                              className="p-1 text-text-muted hover:text-danger rounded transition-colors"
-                            >
-                              <Trash2 size={13} />
-                            </button>
-                          </div>
-                        )}
-                      </div>
-
-                      {editingCommentId === c.id ? (
-                        <div className="pl-8 pt-1 space-y-2">
-                          <textarea
-                            rows={2}
-                            value={editCommentText}
-                            onChange={(e) => setEditCommentText(e.target.value)}
-                            className="text-sm w-full"
-                          />
-                          <div className="flex justify-end gap-2">
-                            <button
-                              type="button"
-                              className="btn btn-ghost btn-xs"
-                              onClick={() => setEditingCommentId(null)}
-                              disabled={savingComment}
-                            >
-                              Cancel
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-primary btn-xs"
-                              onClick={() => handleSaveComment(c.id)}
-                              disabled={!editCommentText.trim() || savingComment}
-                            >
-                              {savingComment ? 'Saving…' : 'Save'}
-                            </button>
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="text-sm text-text-secondary pl-8">
-                          <FormattedText content={c.body} />
-                        </div>
-                      )}
-                    </div>
-                  ))}
+                  {comments
+                    .filter((c) => !c.parent_comment_id || !comments.some((p) => p.id === c.parent_comment_id))
+                    .map((root) => (
+                      <CommentItem
+                        key={root.id}
+                        comment={root}
+                        allComments={comments}
+                        currentUser={currentUser}
+                        isOwner={isOwner}
+                        canComment={canComment}
+                        editingCommentId={editingCommentId}
+                        setEditingCommentId={setEditingCommentId}
+                        editCommentText={editCommentText}
+                        setEditCommentText={setEditCommentText}
+                        savingComment={savingComment}
+                        handleSaveComment={handleSaveComment}
+                        handleDeleteComment={handleDeleteComment}
+                        replyingToId={replyingToId}
+                        setReplyingToId={setReplyingToId}
+                        replyText={replyText}
+                        setReplyText={setReplyText}
+                        submittingReply={submittingReply}
+                        handleAddReply={handleAddReply}
+                      />
+                    ))}
                 </div>
               )}
 
@@ -612,3 +594,253 @@ export function TaskDetailPanel({
     </AnimatePresence>
   );
 }
+
+// ---- Threaded Comment Item Component ----
+
+interface CommentItemProps {
+  comment: Comment & { profile?: Profile };
+  allComments: (Comment & { profile?: Profile })[];
+  currentUser: Profile;
+  isOwner: boolean;
+  canComment: boolean;
+  depth?: number;
+  editingCommentId: string | null;
+  setEditingCommentId: (id: string | null) => void;
+  editCommentText: string;
+  setEditCommentText: (text: string) => void;
+  savingComment: boolean;
+  handleSaveComment: (id: string) => void;
+  handleDeleteComment: (id: string) => void;
+  replyingToId: string | null;
+  setReplyingToId: (id: string | null) => void;
+  replyText: string;
+  setReplyText: (text: string) => void;
+  submittingReply: boolean;
+  handleAddReply: (parentId: string) => void;
+}
+
+function CommentItem({
+  comment,
+  allComments,
+  currentUser,
+  isOwner,
+  canComment,
+  depth = 0,
+  editingCommentId,
+  setEditingCommentId,
+  editCommentText,
+  setEditCommentText,
+  savingComment,
+  handleSaveComment,
+  handleDeleteComment,
+  replyingToId,
+  setReplyingToId,
+  replyText,
+  setReplyText,
+  submittingReply,
+  handleAddReply,
+}: CommentItemProps) {
+  const isEditing = editingCommentId === comment.id;
+  const isReplying = replyingToId === comment.id;
+  const canModify = isOwner || comment.user_id === currentUser.id;
+
+  // Direct replies to this comment
+  const childReplies = allComments
+    .filter((c) => c.parent_comment_id === comment.id)
+    .sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
+
+  return (
+    <div
+      className={`rounded-[var(--radius)] transition-colors ${
+        depth === 0 ? 'bg-bg-primary p-3' : 'bg-bg-elevated/40 p-2.5'
+      }`}
+    >
+      {/* Header */}
+      <div className="flex items-center justify-between mb-1.5">
+        <div className="flex items-center gap-2 min-w-0">
+          <CollaboratorBadge
+            name={comment.profile?.display_name || '?'}
+            size="sm"
+          />
+          <span className="text-sm font-medium text-text-primary truncate">
+            {comment.profile?.display_name || 'Unknown'}
+          </span>
+          <span className="text-xs text-text-muted flex-shrink-0">
+            {new Date(comment.created_at).toLocaleDateString('en-US', {
+              month: 'short',
+              day: 'numeric',
+              hour: 'numeric',
+              minute: '2-digit',
+            })}
+            {comment.updated_at && comment.updated_at !== comment.created_at && (
+              <span className="ml-1 text-[10px] text-text-muted">(edited)</span>
+            )}
+          </span>
+        </div>
+
+        {/* Action icons */}
+        <div className="flex items-center gap-1 flex-shrink-0">
+          {canComment && (
+            <button
+              type="button"
+              title="Reply to comment"
+              onClick={() => {
+                if (isReplying) {
+                  setReplyingToId(null);
+                  setReplyText('');
+                } else {
+                  setReplyingToId(comment.id);
+                  setReplyText('');
+                }
+              }}
+              className={`px-1.5 py-0.5 rounded text-xs flex items-center gap-1 transition-colors ${
+                isReplying
+                  ? 'text-accent bg-accent/15'
+                  : 'text-text-muted hover:text-accent hover:bg-bg-elevated'
+              }`}
+            >
+              <Reply size={12} />
+              <span className="text-xs">Reply</span>
+            </button>
+          )}
+
+          {canModify && (
+            <>
+              <button
+                type="button"
+                title="Edit comment"
+                onClick={() => {
+                  setEditingCommentId(comment.id);
+                  setEditCommentText(comment.body);
+                }}
+                className="p-1 text-text-muted hover:text-text-primary rounded transition-colors"
+              >
+                <Edit3 size={13} />
+              </button>
+              <button
+                type="button"
+                title="Delete comment"
+                onClick={() => handleDeleteComment(comment.id)}
+                className="p-1 text-text-muted hover:text-danger rounded transition-colors"
+              >
+                <Trash2 size={13} />
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Body or Edit Box */}
+      {isEditing ? (
+        <div className="pl-7 pt-1 space-y-2">
+          <textarea
+            rows={2}
+            value={editCommentText}
+            onChange={(e) => setEditCommentText(e.target.value)}
+            className="text-sm w-full bg-bg-secondary p-2 rounded border border-border focus:outline-none focus:border-accent"
+          />
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              className="btn btn-ghost btn-xs"
+              onClick={() => setEditingCommentId(null)}
+              disabled={savingComment}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary btn-xs"
+              onClick={() => handleSaveComment(comment.id)}
+              disabled={!editCommentText.trim() || savingComment}
+            >
+              {savingComment ? 'Saving…' : 'Save'}
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="text-sm text-text-secondary pl-7">
+          <FormattedText content={comment.body} />
+        </div>
+      )}
+
+      {/* Inline Reply Box */}
+      {isReplying && (
+        <div className="mt-2.5 ml-7 p-2.5 rounded bg-bg-secondary border border-border/80 space-y-2 animate-in fade-in-50 duration-150">
+          <div className="flex items-center gap-1.5 text-xs text-text-muted">
+            <CornerDownRight size={12} className="text-accent" />
+            <span>
+              Replying to <span className="font-medium text-text-primary">@{comment.profile?.display_name || 'user'}</span>
+            </span>
+          </div>
+          <textarea
+            rows={2}
+            value={replyText}
+            onChange={(e) => setReplyText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                handleAddReply(comment.id);
+              }
+            }}
+            placeholder="Write a reply… (Enter to send, Shift+Enter for new line)"
+            className="w-full text-xs p-2 rounded bg-bg-primary border border-border text-text-primary placeholder:text-text-muted focus:outline-none focus:border-accent resize-none"
+            autoFocus
+          />
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              className="btn btn-ghost btn-xs"
+              onClick={() => {
+                setReplyingToId(null);
+                setReplyText('');
+              }}
+              disabled={submittingReply}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary btn-xs"
+              onClick={() => handleAddReply(comment.id)}
+              disabled={!replyText.trim() || submittingReply}
+            >
+              {submittingReply ? 'Replying…' : 'Reply'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Nested Replies (unlimited recursive depth) */}
+      {childReplies.length > 0 && (
+        <div className="mt-2.5 ml-3.5 pl-3 border-l-2 border-border/70 space-y-2.5">
+          {childReplies.map((reply) => (
+            <CommentItem
+              key={reply.id}
+              comment={reply}
+              allComments={allComments}
+              currentUser={currentUser}
+              isOwner={isOwner}
+              canComment={canComment}
+              depth={depth + 1}
+              editingCommentId={editingCommentId}
+              setEditingCommentId={setEditingCommentId}
+              editCommentText={editCommentText}
+              setEditCommentText={setEditCommentText}
+              savingComment={savingComment}
+              handleSaveComment={handleSaveComment}
+              handleDeleteComment={handleDeleteComment}
+              replyingToId={replyingToId}
+              setReplyingToId={setReplyingToId}
+              replyText={replyText}
+              setReplyText={setReplyText}
+              submittingReply={submittingReply}
+              handleAddReply={handleAddReply}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
