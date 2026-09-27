@@ -295,7 +295,7 @@ export async function editTask(
   taskId: string,
   data: { title?: string; description?: string; is_sequential?: boolean }
 ) {
-  const { profile, supabase } = await requireOwner();
+  const { profile, supabase, admin } = await requireOwner();
 
   const updateData: Record<string, any> = {};
   if (data.title !== undefined) updateData.title = data.title;
@@ -310,19 +310,35 @@ export async function editTask(
 
   if (!task) return { error: 'Task not found.' };
 
-  const admin = createAdminClient();
-  const { error } = await admin
+  // Use authenticated supabase client first so auth.uid() is preserved in triggers
+  let updateErr: any = null;
+  const { error: sbError } = await supabase
     .from('tasks')
     .update(updateData)
     .eq('id', taskId);
 
-  if (error) return { error: error.message };
+  if (sbError) {
+    const { error: adminError } = await admin
+      .from('tasks')
+      .update(updateData)
+      .eq('id', taskId);
+    updateErr = adminError;
+  }
+
+  if (updateErr) return { error: updateErr.message };
 
   if (data.is_sequential !== undefined) {
-    await admin
+    const { error: subSbError } = await supabase
       .from('tasks')
       .update({ is_sequential: data.is_sequential })
       .eq('parent_task_id', taskId);
+
+    if (subSbError) {
+      await admin
+        .from('tasks')
+        .update({ is_sequential: data.is_sequential })
+        .eq('parent_task_id', taskId);
+    }
   }
 
   // Notify the assigned collaborator if not self-assigned
@@ -350,10 +366,9 @@ export async function editTask(
  * Toggle task sequential setting (Owner only)
  */
 export async function toggleTaskSequential(taskId: string, isSequential: boolean) {
-  const { profile } = await requireOwner();
+  const { profile, supabase, admin } = await requireOwner();
 
-  const admin = createAdminClient();
-  const { data: task, error: fetchError } = await admin
+  const { data: task, error: fetchError } = await supabase
     .from('tasks')
     .select('id, title, project_id, assigned_to, is_sequential')
     .eq('id', taskId)
@@ -363,7 +378,9 @@ export async function toggleTaskSequential(taskId: string, isSequential: boolean
     return { error: 'Task not found.' };
   }
 
-  const { error: updateError } = await admin
+  // Update using authenticated owner client so auth.uid() satisfies triggers
+  let updateErr: any = null;
+  const { error: sbError } = await supabase
     .from('tasks')
     .update({
       is_sequential: isSequential,
@@ -371,18 +388,40 @@ export async function toggleTaskSequential(taskId: string, isSequential: boolean
     })
     .eq('id', taskId);
 
-  if (updateError) {
-    return { error: updateError.message };
+  if (sbError) {
+    const { error: adminError } = await admin
+      .from('tasks')
+      .update({
+        is_sequential: isSequential,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', taskId);
+    updateErr = adminError;
+  }
+
+  if (updateErr) {
+    console.error('toggleTaskSequential error:', updateErr);
+    return { error: updateErr.message };
   }
 
   // Also update subtasks if any
-  await admin
+  const { error: subSbError } = await supabase
     .from('tasks')
     .update({
       is_sequential: isSequential,
       updated_at: new Date().toISOString(),
     })
     .eq('parent_task_id', taskId);
+
+  if (subSbError) {
+    await admin
+      .from('tasks')
+      .update({
+        is_sequential: isSequential,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('parent_task_id', taskId);
+  }
 
   // Send in-app notification to assignee if not self
   if (task.assigned_to && task.assigned_to !== profile.id) {
@@ -411,13 +450,11 @@ export async function reorderTasks(
   projectId: string,
   taskUpdates: { id: string; order_index: number; assigned_to?: string | null }[]
 ) {
-  const { profile } = await requireOwner();
+  const { profile, supabase, admin } = await requireOwner();
 
   if (!taskUpdates || taskUpdates.length === 0) {
     return { success: true };
   }
-
-  const admin = createAdminClient();
 
   const taskIds = taskUpdates.map((u) => u.id);
   const { data: existingTasks } = await admin
@@ -436,26 +473,46 @@ export async function reorderTasks(
       updatePayload.assigned_to = u.assigned_to;
     }
 
-    const { error } = await admin
+    // Try supabase client first so auth.uid() is populated in Postgres triggers
+    let updateErr: any = null;
+    const { error: sbError } = await supabase
       .from('tasks')
       .update(updatePayload)
       .eq('id', u.id)
       .eq('project_id', projectId);
 
-    if (error) throw error;
+    if (sbError) {
+      const { error: adminError } = await admin
+        .from('tasks')
+        .update(updatePayload)
+        .eq('id', u.id)
+        .eq('project_id', projectId);
+      updateErr = adminError;
+    }
+
+    if (updateErr) throw updateErr;
 
     // If assigned_to changed, also update subtasks and notify
     if (u.assigned_to !== undefined) {
       const old = existingMap.get(u.id);
       if (old && old.assigned_to !== u.assigned_to) {
-        // update subtasks
-        await admin
+        const { error: subSbError } = await supabase
           .from('tasks')
           .update({
             assigned_to: u.assigned_to,
             updated_at: new Date().toISOString(),
           })
           .eq('parent_task_id', u.id);
+
+        if (subSbError) {
+          await admin
+            .from('tasks')
+            .update({
+              assigned_to: u.assigned_to,
+              updated_at: new Date().toISOString(),
+            })
+            .eq('parent_task_id', u.id);
+        }
 
         // Notify new assignee if not self
         if (u.assigned_to && u.assigned_to !== profile.id) {

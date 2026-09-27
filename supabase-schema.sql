@@ -156,6 +156,11 @@ returns trigger as $$
 declare
   caller_is_owner boolean;
 begin
+  -- Allow service_role or operations without a user JWT (backend admin)
+  if auth.jwt() ->> 'role' = 'service_role' or auth.uid() is null then
+    return new;
+  end if;
+
   select is_owner into caller_is_owner
   from public.profiles
   where id = auth.uid();
