@@ -289,32 +289,41 @@ export async function toggleTaskStatus(
 }
 
 /**
- * Edit task title/description (Owner only, FR20)
+ * Edit task title/description/sequential (Owner only, FR20)
  */
 export async function editTask(
   taskId: string,
-  data: { title?: string; description?: string }
+  data: { title?: string; description?: string; is_sequential?: boolean }
 ) {
   const { profile, supabase } = await requireOwner();
 
   const updateData: Record<string, any> = {};
   if (data.title !== undefined) updateData.title = data.title;
   if (data.description !== undefined) updateData.description = data.description || null;
+  if (data.is_sequential !== undefined) updateData.is_sequential = data.is_sequential;
 
   const { data: task } = await supabase
     .from('tasks')
-    .select('title, description, project_id, assigned_to')
+    .select('title, description, project_id, assigned_to, is_sequential')
     .eq('id', taskId)
     .single();
 
   if (!task) return { error: 'Task not found.' };
 
-  const { error } = await supabase
+  const admin = createAdminClient();
+  const { error } = await admin
     .from('tasks')
     .update(updateData)
     .eq('id', taskId);
 
   if (error) return { error: error.message };
+
+  if (data.is_sequential !== undefined) {
+    await admin
+      .from('tasks')
+      .update({ is_sequential: data.is_sequential })
+      .eq('parent_task_id', taskId);
+  }
 
   // Notify the assigned collaborator if not self-assigned
   if (task.assigned_to && task.assigned_to !== profile.id) {
@@ -334,6 +343,147 @@ export async function editTask(
   }
 
   revalidatePath(`/projects/${task.project_id}`);
+  return { success: true };
+}
+
+/**
+ * Toggle task sequential setting (Owner only)
+ */
+export async function toggleTaskSequential(taskId: string, isSequential: boolean) {
+  const { profile } = await requireOwner();
+
+  const admin = createAdminClient();
+  const { data: task, error: fetchError } = await admin
+    .from('tasks')
+    .select('id, title, project_id, assigned_to, is_sequential')
+    .eq('id', taskId)
+    .single();
+
+  if (fetchError || !task) {
+    return { error: 'Task not found.' };
+  }
+
+  const { error: updateError } = await admin
+    .from('tasks')
+    .update({
+      is_sequential: isSequential,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', taskId);
+
+  if (updateError) {
+    return { error: updateError.message };
+  }
+
+  // Also update subtasks if any
+  await admin
+    .from('tasks')
+    .update({
+      is_sequential: isSequential,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('parent_task_id', taskId);
+
+  // Send in-app notification to assignee if not self
+  if (task.assigned_to && task.assigned_to !== profile.id) {
+    try {
+      await createInAppNotification({
+        userId: task.assigned_to,
+        type: 'task_updated',
+        title: `Task setting updated: ${task.title}`,
+        message: `${profile.display_name} set "${task.title}" to ${isSequential ? 'sequential (locked until prior tasks complete)' : 'non-sequential (flexible)'}.`,
+        projectId: task.project_id,
+        taskId: task.id,
+      });
+    } catch (e) {
+      console.error('Failed to notify assignee on sequential toggle:', e);
+    }
+  }
+
+  revalidatePath(`/projects/${task.project_id}`);
+  return { success: true };
+}
+
+/**
+ * Reorder and relocate tasks (Owner only)
+ */
+export async function reorderTasks(
+  projectId: string,
+  taskUpdates: { id: string; order_index: number; assigned_to?: string | null }[]
+) {
+  const { profile } = await requireOwner();
+
+  if (!taskUpdates || taskUpdates.length === 0) {
+    return { success: true };
+  }
+
+  const admin = createAdminClient();
+
+  const taskIds = taskUpdates.map((u) => u.id);
+  const { data: existingTasks } = await admin
+    .from('tasks')
+    .select('id, title, assigned_to')
+    .in('id', taskIds);
+
+  const existingMap = new Map(existingTasks?.map((t) => [t.id, t]) || []);
+
+  const updatePromises = taskUpdates.map(async (u) => {
+    const updatePayload: Record<string, any> = {
+      order_index: u.order_index,
+      updated_at: new Date().toISOString(),
+    };
+    if (u.assigned_to !== undefined) {
+      updatePayload.assigned_to = u.assigned_to;
+    }
+
+    const { error } = await admin
+      .from('tasks')
+      .update(updatePayload)
+      .eq('id', u.id)
+      .eq('project_id', projectId);
+
+    if (error) throw error;
+
+    // If assigned_to changed, also update subtasks and notify
+    if (u.assigned_to !== undefined) {
+      const old = existingMap.get(u.id);
+      if (old && old.assigned_to !== u.assigned_to) {
+        // update subtasks
+        await admin
+          .from('tasks')
+          .update({
+            assigned_to: u.assigned_to,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('parent_task_id', u.id);
+
+        // Notify new assignee if not self
+        if (u.assigned_to && u.assigned_to !== profile.id) {
+          try {
+            await createInAppNotification({
+              userId: u.assigned_to,
+              type: 'task_assigned',
+              title: `Task assigned to you: ${old.title}`,
+              message: `${profile.display_name} relocated "${old.title}" to you.`,
+              projectId,
+              taskId: u.id,
+            });
+          } catch (notifErr) {
+            console.error('Failed to notify assignee on reorder:', notifErr);
+          }
+        }
+      }
+    }
+  });
+
+  try {
+    await Promise.all(updatePromises);
+  } catch (err: any) {
+    console.error('reorderTasks error:', err);
+    return { error: err.message || 'Failed to reorder tasks.' };
+  }
+
+  revalidatePath(`/projects/${projectId}`);
   return { success: true };
 }
 

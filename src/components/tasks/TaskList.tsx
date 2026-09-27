@@ -1,5 +1,6 @@
 'use client';
 
+import { useState } from 'react';
 import { TaskRow } from './TaskRow';
 import { CollaboratorBadge } from '@/components/ui';
 import type { Profile, Task } from '@/lib/types';
@@ -13,6 +14,13 @@ interface TaskListProps {
   onTaskClick: (task: Task) => void;
   projectOwner: string;
   onToggleTask?: (taskId: string, newStatus: 'pending' | 'completed') => void;
+  onToggleSequential?: (taskId: string, isSequential: boolean) => void;
+  onReorderTasks?: (data: {
+    draggedTaskId: string;
+    targetTaskId?: string;
+    position?: 'top' | 'bottom';
+    targetAssigneeId?: string | null;
+  }) => void;
 }
 
 export function TaskList({
@@ -24,10 +32,110 @@ export function TaskList({
   onTaskClick,
   projectOwner,
   onToggleTask,
+  onToggleSequential,
+  onReorderTasks,
 }: TaskListProps) {
-  const getMemberName = (id: string) => {
-    const member = members.find((m) => m.id === id);
-    return member?.display_name || 'Unknown';
+  const isOwner = currentUser.is_owner;
+  const [draggedTaskId, setDraggedTaskId] = useState<string | null>(null);
+  const [dragOverTaskId, setDragOverTaskId] = useState<string | null>(null);
+  const [dragOverPosition, setDragOverPosition] = useState<'top' | 'bottom' | null>(null);
+  const [dragOverAssignee, setDragOverAssignee] = useState<string | null>(null);
+
+  const cleanupDrag = () => {
+    setDraggedTaskId(null);
+    setDragOverTaskId(null);
+    setDragOverPosition(null);
+    setDragOverAssignee(null);
+  };
+
+  const handleDragStart = (e: React.DragEvent, task: Task) => {
+    if (!isOwner) return;
+    setDraggedTaskId(task.id);
+    e.dataTransfer.setData('text/plain', task.id);
+    e.dataTransfer.effectAllowed = 'move';
+  };
+
+  const handleDragOverTask = (e: React.DragEvent, task: Task) => {
+    if (!isOwner || !draggedTaskId || draggedTaskId === task.id) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = 'move';
+
+    const rect = e.currentTarget.getBoundingClientRect();
+    const midY = rect.top + rect.height / 2;
+    const position = e.clientY < midY ? 'top' : 'bottom';
+
+    if (dragOverTaskId !== task.id || dragOverPosition !== position) {
+      setDragOverTaskId(task.id);
+      setDragOverPosition(position);
+      setDragOverAssignee(task.assigned_to || 'unassigned');
+    }
+  };
+
+  const handleDragLeaveTask = (e: React.DragEvent, task: Task) => {
+    if (dragOverTaskId === task.id) {
+      setDragOverTaskId(null);
+      setDragOverPosition(null);
+    }
+  };
+
+  const handleDropOnTask = (e: React.DragEvent, targetTask: Task) => {
+    if (!isOwner) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    const sourceTaskId = draggedTaskId || e.dataTransfer.getData('text/plain');
+    if (!sourceTaskId || sourceTaskId === targetTask.id) {
+      cleanupDrag();
+      return;
+    }
+
+    onReorderTasks?.({
+      draggedTaskId: sourceTaskId,
+      targetTaskId: targetTask.id,
+      position: dragOverPosition || 'bottom',
+      targetAssigneeId: targetTask.assigned_to,
+    });
+    cleanupDrag();
+  };
+
+  const handleDragOverCard = (e: React.DragEvent, assigneeId: string) => {
+    if (!isOwner || !draggedTaskId) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    if (dragOverAssignee !== assigneeId) {
+      setDragOverAssignee(assigneeId);
+    }
+  };
+
+  const handleDragLeaveCard = (e: React.DragEvent, assigneeId: string) => {
+    if (dragOverAssignee === assigneeId) {
+      const rect = e.currentTarget.getBoundingClientRect();
+      if (
+        e.clientX < rect.left ||
+        e.clientX >= rect.right ||
+        e.clientY < rect.top ||
+        e.clientY >= rect.bottom
+      ) {
+        setDragOverAssignee(null);
+      }
+    }
+  };
+
+  const handleDropOnCard = (e: React.DragEvent, assigneeId: string) => {
+    if (!isOwner) return;
+    e.preventDefault();
+    const sourceTaskId = draggedTaskId || e.dataTransfer.getData('text/plain');
+    if (!sourceTaskId) {
+      cleanupDrag();
+      return;
+    }
+
+    onReorderTasks?.({
+      draggedTaskId: sourceTaskId,
+      targetAssigneeId: assigneeId === 'unassigned' ? null : assigneeId,
+    });
+    cleanupDrag();
   };
 
   return (
@@ -35,9 +143,20 @@ export function TaskList({
       {Object.entries(tasksByAssignee).map(([assigneeId, assigneeTasks]) => {
         const member = members.find((m) => m.id === assigneeId);
         const isUnassigned = assigneeId === 'unassigned';
+        const isTargetCard = dragOverAssignee === assigneeId;
 
         return (
-          <div key={assigneeId} className="card">
+          <div
+            key={assigneeId}
+            onDragOver={(e) => handleDragOverCard(e, assigneeId)}
+            onDragLeave={(e) => handleDragLeaveCard(e, assigneeId)}
+            onDrop={(e) => handleDropOnCard(e, assigneeId)}
+            className={`card transition-all ${
+              isTargetCard && !dragOverTaskId
+                ? 'ring-2 ring-accent/60 bg-accent/[0.02]'
+                : ''
+            }`}
+          >
             {/* Assignee header */}
             <div className="flex items-center gap-2 mb-4 pb-3 border-b border-border/50">
               {!isUnassigned && member ? (
@@ -61,22 +180,46 @@ export function TaskList({
               </span>
             </div>
 
-            {/* Task rows */}
-            <div className="space-y-1">
-              {assigneeTasks.map((task) => (
-                <TaskRow
-                  key={task.id}
-                  task={task}
-                  subtasks={subtaskMap[task.id] || []}
-                  siblings={assigneeTasks}
-                  currentUser={currentUser}
-                  commentCount={commentCountMap[task.id] || 0}
-                  onClick={() => onTaskClick(task)}
-                  projectOwner={projectOwner}
-                  onToggleTask={onToggleTask}
-                />
-              ))}
-            </div>
+            {/* Task rows or empty placeholder */}
+            {assigneeTasks.length === 0 ? (
+              <div
+                className={`py-6 px-4 text-center rounded-[var(--radius)] border-2 border-dashed transition-all ${
+                  isTargetCard
+                    ? 'border-accent bg-accent/10 text-accent font-medium'
+                    : 'border-border/40 text-text-muted text-xs'
+                }`}
+              >
+                {isOwner
+                  ? `Drop tasks here to assign to ${member?.display_name || 'this member'}`
+                  : 'No tasks assigned yet'}
+              </div>
+            ) : (
+              <div className="space-y-1">
+                {assigneeTasks.map((task) => (
+                  <TaskRow
+                    key={task.id}
+                    task={task}
+                    subtasks={subtaskMap[task.id] || []}
+                    siblings={assigneeTasks}
+                    currentUser={currentUser}
+                    commentCount={commentCountMap[task.id] || 0}
+                    onClick={() => onTaskClick(task)}
+                    projectOwner={projectOwner}
+                    onToggleTask={onToggleTask}
+                    onToggleSequential={onToggleSequential}
+                    onDragStart={handleDragStart}
+                    onDragOver={handleDragOverTask}
+                    onDragLeave={handleDragLeaveTask}
+                    onDrop={handleDropOnTask}
+                    onDragEnd={cleanupDrag}
+                    isDragging={draggedTaskId === task.id}
+                    dragOverIndicator={
+                      dragOverTaskId === task.id ? dragOverPosition : null
+                    }
+                  />
+                ))}
+              </div>
+            )}
           </div>
         );
       })}

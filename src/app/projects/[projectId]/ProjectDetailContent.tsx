@@ -27,6 +27,7 @@ import {
   deleteProject,
   removeCollaborator,
 } from '@/app/actions/projects';
+import { reorderTasks, toggleTaskSequential } from '@/app/actions/tasks';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { createClient } from '@/lib/supabase/client';
@@ -143,10 +144,150 @@ export function ProjectDetailContent({
     });
   };
 
+  const handleToggleSequential = async (taskId: string, isSequential: boolean) => {
+    const previousTaskList = [...taskList];
+    setTaskList((prev) =>
+      prev.map((t) =>
+        t.id === taskId || t.parent_task_id === taskId
+          ? { ...t, is_sequential: isSequential }
+          : t
+      )
+    );
+    if (selectedTask && selectedTask.id === taskId) {
+      setSelectedTask((prev) =>
+        prev ? { ...prev, is_sequential: isSequential } : prev
+      );
+    }
+
+    const res = await toggleTaskSequential(taskId, isSequential);
+    if (res.error) {
+      console.error('Failed to toggle sequential:', res.error);
+      setTaskList(previousTaskList);
+    } else {
+      router.refresh();
+    }
+  };
+
+  const handleReorderTasks = async ({
+    draggedTaskId,
+    targetTaskId,
+    position = 'bottom',
+    targetAssigneeId,
+  }: {
+    draggedTaskId: string;
+    targetTaskId?: string;
+    position?: 'top' | 'bottom';
+    targetAssigneeId?: string | null;
+  }) => {
+    const draggedTask = taskList.find((t) => t.id === draggedTaskId);
+    if (!draggedTask) return;
+
+    const previousTaskList = [...taskList];
+
+    let topLevel = taskList
+      .filter((t) => !t.parent_task_id)
+      .sort((a, b) => a.order_index - b.order_index);
+
+    topLevel = topLevel.filter((t) => t.id !== draggedTaskId);
+
+    let newAssignee = draggedTask.assigned_to;
+    if (targetAssigneeId !== undefined) {
+      newAssignee = targetAssigneeId;
+    }
+
+    const updatedDraggedTask: Task = {
+      ...draggedTask,
+      assigned_to: newAssignee,
+    };
+
+    if (targetTaskId) {
+      const targetIdx = topLevel.findIndex((t) => t.id === targetTaskId);
+      if (targetIdx !== -1) {
+        const insertIdx = position === 'top' ? targetIdx : targetIdx + 1;
+        topLevel.splice(insertIdx, 0, updatedDraggedTask);
+      } else {
+        topLevel.push(updatedDraggedTask);
+      }
+    } else {
+      const lastAssigneeIdx = topLevel
+        .map((t) => t.assigned_to)
+        .lastIndexOf(newAssignee);
+      if (lastAssigneeIdx !== -1) {
+        topLevel.splice(lastAssigneeIdx + 1, 0, updatedDraggedTask);
+      } else {
+        topLevel.push(updatedDraggedTask);
+      }
+    }
+
+    // Reassign consecutive order indices
+    const reorderedTopLevel = topLevel.map((t, idx) => ({
+      ...t,
+      order_index: idx,
+    }));
+
+    const updatedTopLevelMap = new Map(
+      reorderedTopLevel.map((t) => [t.id, t])
+    );
+
+    const nextTaskList = taskList.map((t) => {
+      if (updatedTopLevelMap.has(t.id)) {
+        return updatedTopLevelMap.get(t.id)!;
+      }
+      if (
+        t.parent_task_id === draggedTaskId &&
+        t.assigned_to !== newAssignee
+      ) {
+        return { ...t, assigned_to: newAssignee };
+      }
+      return t;
+    });
+
+    setTaskList(nextTaskList);
+    if (selectedTask && selectedTask.id === draggedTaskId) {
+      setSelectedTask((prev) =>
+        prev ? { ...prev, assigned_to: newAssignee } : prev
+      );
+    }
+
+    const changedUpdates: {
+      id: string;
+      order_index: number;
+      assigned_to?: string | null;
+    }[] = [];
+
+    for (const t of nextTaskList) {
+      const old = previousTaskList.find((o) => o.id === t.id);
+      if (!old) continue;
+      if (
+        old.order_index !== t.order_index ||
+        old.assigned_to !== t.assigned_to
+      ) {
+        changedUpdates.push({
+          id: t.id,
+          order_index: t.order_index,
+          assigned_to: t.assigned_to,
+        });
+      }
+    }
+
+    if (changedUpdates.length === 0) return;
+
+    const res = await reorderTasks(project.id, changedUpdates);
+    if (res.error) {
+      console.error('Failed to reorder tasks:', res.error);
+      setTaskList(previousTaskList);
+    } else {
+      router.refresh();
+    }
+  };
+
   const isOwner = currentUser.is_owner;
 
   // Group tasks by assignee using reactive taskList
-  const topLevelTasks = taskList.filter((t) => !t.parent_task_id);
+  const topLevelTasks = taskList
+    .filter((t) => !t.parent_task_id)
+    .sort((a, b) => a.order_index - b.order_index);
+
   const subtaskMap: Record<string, Task[]> = {};
   taskList
     .filter((t) => t.parent_task_id)
@@ -155,13 +296,28 @@ export function ProjectDetailContent({
       subtaskMap[t.parent_task_id!].push(t);
     });
 
-  // Group by assigned_to
+  // Group by assigned_to, initializing members for drop targets
   const tasksByAssignee: Record<string, Task[]> = {};
+
+  const sortedMembers = [...members].sort((a, b) => {
+    if (a.is_owner && !b.is_owner) return -1;
+    if (!a.is_owner && b.is_owner) return 1;
+    return (a.display_name || '').localeCompare(b.display_name || '');
+  });
+
+  sortedMembers.forEach((m) => {
+    tasksByAssignee[m.id] = [];
+  });
+
   topLevelTasks.forEach((t) => {
     const key = t.assigned_to || 'unassigned';
     if (!tasksByAssignee[key]) tasksByAssignee[key] = [];
     tasksByAssignee[key].push(t);
   });
+
+  if (tasksByAssignee['unassigned'] && tasksByAssignee['unassigned'].length === 0) {
+    delete tasksByAssignee['unassigned'];
+  }
 
   // Per-member progress
   const memberProgress = members.map((m) => {
@@ -395,6 +551,8 @@ export function ProjectDetailContent({
           onTaskClick={setSelectedTask}
           projectOwner={project.owner_id}
           onToggleTask={handleToggleTask}
+          onToggleSequential={handleToggleSequential}
+          onReorderTasks={handleReorderTasks}
         />
       ) : (
         <div className="card text-center py-12">
@@ -426,6 +584,7 @@ export function ProjectDetailContent({
           projectId={project.id}
           onClose={() => setSelectedTask(null)}
           onUpdateTask={handleUpdateTask}
+          onToggleSequential={handleToggleSequential}
         />
       )}
 

@@ -10,6 +10,9 @@ import {
   ChevronRight,
   MessageSquare,
   Trash2,
+  GripVertical,
+  Link2,
+  Unlink2,
 } from 'lucide-react';
 import { toggleTaskStatus, deleteTask } from '@/app/actions/tasks';
 import { ConfirmDialog } from '@/components/ui';
@@ -25,6 +28,14 @@ interface TaskRowProps {
   projectOwner: string;
   isSubtask?: boolean;
   onToggleTask?: (taskId: string, newStatus: 'pending' | 'completed') => void;
+  onToggleSequential?: (taskId: string, isSequential: boolean) => void;
+  onDragStart?: (e: React.DragEvent, task: Task) => void;
+  onDragOver?: (e: React.DragEvent, task: Task) => void;
+  onDragLeave?: (e: React.DragEvent, task: Task) => void;
+  onDrop?: (e: React.DragEvent, task: Task) => void;
+  onDragEnd?: (e: React.DragEvent) => void;
+  isDragging?: boolean;
+  dragOverIndicator?: 'top' | 'bottom' | null;
 }
 
 export function TaskRow({
@@ -37,6 +48,14 @@ export function TaskRow({
   projectOwner,
   isSubtask = false,
   onToggleTask,
+  onToggleSequential,
+  onDragStart,
+  onDragOver,
+  onDragLeave,
+  onDrop,
+  onDragEnd,
+  isDragging = false,
+  dragOverIndicator = null,
 }: TaskRowProps) {
   const [expanded, setExpanded] = useState(false);
   const [optimisticStatus, setOptimisticStatus] = useState(task.status);
@@ -127,12 +146,40 @@ export function TaskRow({
   return (
     <>
       <div
-        className={`group flex items-center gap-3 px-3 py-2 rounded-[var(--radius)] transition-colors ${
+        draggable={isOwner && !isSubtask}
+        onDragStart={(e) => onDragStart?.(e, task)}
+        onDragOver={(e) => onDragOver?.(e, task)}
+        onDragLeave={(e) => onDragLeave?.(e, task)}
+        onDrop={(e) => onDrop?.(e, task)}
+        onDragEnd={onDragEnd}
+        className={`group relative flex items-center gap-2.5 px-3 py-2 rounded-[var(--radius)] transition-all ${
+          isDragging
+            ? 'opacity-30 scale-[0.99] border-dashed border border-accent/40 bg-accent/5'
+            : ''
+        } ${
           isLocked
-            ? 'opacity-50 border-l-2 border-warning/50'
+            ? 'opacity-60 border-l-2 border-warning/50'
             : 'hover:bg-bg-elevated/50'
         } ${isSubtask ? 'ml-8' : ''}`}
       >
+        {/* Drop target indicator lines */}
+        {dragOverIndicator === 'top' && (
+          <div className="absolute top-0 left-0 right-0 h-0.5 bg-accent rounded-full z-10 shadow-[0_0_8px_rgba(99,102,241,0.8)] pointer-events-none" />
+        )}
+        {dragOverIndicator === 'bottom' && (
+          <div className="absolute bottom-0 left-0 right-0 h-0.5 bg-accent rounded-full z-10 shadow-[0_0_8px_rgba(99,102,241,0.8)] pointer-events-none" />
+        )}
+
+        {/* Drag handle (Owner only, top-level tasks) */}
+        {isOwner && !isSubtask && (
+          <div
+            className="cursor-grab active:cursor-grabbing text-text-muted hover:text-text-primary p-0.5 -ml-1 transition-colors flex-shrink-0"
+            title="Drag to relocate or reorder task"
+          >
+            <GripVertical size={14} />
+          </div>
+        )}
+
         {/* Checkbox */}
         <button
           onClick={(e) => {
@@ -197,6 +244,47 @@ export function TaskRow({
               </span>
             )}
         </div>
+
+        {/* Sequentiality toggle / badge */}
+        {isOwner ? (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleSequential?.(task.id, !task.is_sequential);
+            }}
+            title={
+              task.is_sequential
+                ? 'Sequential task (locked until prior tasks complete). Click to make non-sequential.'
+                : 'Non-sequential task (independent). Click to make sequential.'
+            }
+            className={`flex-shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium transition-all ${
+              task.is_sequential
+                ? 'bg-accent/15 text-accent hover:bg-accent/25 border border-accent/30'
+                : 'text-text-muted hover:text-text-primary hover:bg-bg-elevated opacity-70 group-hover:opacity-100 border border-border/50'
+            }`}
+          >
+            {task.is_sequential ? (
+              <>
+                <Link2 size={11} />
+                <span className="hidden sm:inline">Sequential</span>
+              </>
+            ) : (
+              <>
+                <Unlink2 size={11} />
+                <span className="hidden sm:inline">Non-seq</span>
+              </>
+            )}
+          </button>
+        ) : task.is_sequential ? (
+          <span
+            title="Sequential task: prior tasks must be completed first"
+            className="flex-shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium bg-accent/10 text-accent border border-accent/20"
+          >
+            <Link2 size={11} />
+            <span className="hidden sm:inline">Sequential</span>
+          </span>
+        ) : null}
 
         {/* Comment count */}
         {commentCount > 0 && (
@@ -266,6 +354,7 @@ export function TaskRow({
                   projectOwner={projectOwner}
                   isSubtask
                   onToggleTask={onToggleTask}
+                  onToggleSequential={onToggleSequential}
                 />
               ))}
           </motion.div>

@@ -14,11 +14,14 @@ import {
   Lock,
   Reply,
   CornerDownRight,
+  Link2,
+  Unlink2,
 } from 'lucide-react';
 import { ConfirmDialog, CollaboratorBadge, FormattedText, RichTextarea } from '@/components/ui';
 import {
   toggleTaskStatus,
   editTask,
+  toggleTaskSequential,
   reassignTask,
   deleteTask,
   resetTaskProgress,
@@ -38,6 +41,7 @@ interface TaskDetailPanelProps {
   projectId: string;
   onClose: () => void;
   onUpdateTask?: (taskId: string, updates: Partial<Task>) => void;
+  onToggleSequential?: (taskId: string, isSequential: boolean) => void;
 }
 
 export function TaskDetailPanel({
@@ -48,6 +52,7 @@ export function TaskDetailPanel({
   projectId,
   onClose,
   onUpdateTask,
+  onToggleSequential,
 }: TaskDetailPanelProps) {
   const [currentTitle, setCurrentTitle] = useState(task.title);
   const [currentDesc, setCurrentDesc] = useState(task.description || '');
@@ -378,6 +383,67 @@ export function TaskDetailPanel({
                   )}
                 </div>
               </div>
+            </div>
+
+            {/* Sequential workflow setting */}
+            <div className="p-3.5 rounded-[var(--radius)] bg-bg-primary border border-border/60 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div
+                  className={`w-9 h-9 rounded-full flex items-center justify-center flex-shrink-0 ${
+                    task.is_sequential
+                      ? 'bg-accent/15 text-accent'
+                      : 'bg-bg-elevated text-text-muted'
+                  }`}
+                >
+                  {task.is_sequential ? <Link2 size={18} /> : <Unlink2 size={18} />}
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm font-semibold text-text-primary">
+                      {task.is_sequential ? 'Sequential Task' : 'Non-Sequential Task'}
+                    </span>
+                    <span
+                      className={`badge text-[10px] ${
+                        task.is_sequential ? 'badge-venue' : 'badge-status-ongoing'
+                      }`}
+                    >
+                      {task.is_sequential ? 'Ordered' : 'Independent'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-text-muted truncate mt-0.5">
+                    {task.is_sequential
+                      ? 'Locked until prior sequential tasks are completed.'
+                      : 'Can be completed anytime independently of other tasks.'}
+                  </p>
+                </div>
+              </div>
+              {isOwner && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm flex-shrink-0"
+                  onClick={() => {
+                    const nextVal = !task.is_sequential;
+                    if (onToggleSequential) {
+                      onToggleSequential(task.id, nextVal);
+                    } else {
+                      toggleTaskSequential(task.id, nextVal);
+                      onUpdateTask?.(task.id, { is_sequential: nextVal });
+                    }
+                  }}
+                >
+                  {task.is_sequential ? (
+                    <>
+                      <Unlink2 size={13} />
+                      Make Non-Sequential
+                    </>
+                  ) : (
+                    <>
+                      <Link2 size={13} />
+                      Make Sequential
+                    </>
+                  )}
+                </button>
+              )}
             </div>
 
             {/* Owner actions */}
