@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { Plus } from 'lucide-react';
 import { TaskRow } from './TaskRow';
 import { CollaboratorBadge } from '@/components/ui';
 import type { Profile, Task } from '@/lib/types';
@@ -21,6 +22,7 @@ interface TaskListProps {
     position?: 'top' | 'bottom';
     targetAssigneeId?: string | null;
   }) => void;
+  onOpenTaskBuilder?: (assigneeId?: string) => void;
 }
 
 export function TaskList({
@@ -34,6 +36,7 @@ export function TaskList({
   onToggleTask,
   onToggleSequential,
   onReorderTasks,
+  onOpenTaskBuilder,
 }: TaskListProps) {
   const isOwner = currentUser.is_owner;
   const [draggedTaskId, setDraggedTaskId] = useState<string | null>(null);
@@ -168,6 +171,24 @@ export function TaskList({
                   {member.is_owner && (
                     <span className="badge badge-venue text-[10px]">Owner</span>
                   )}
+                  {member.id === currentUser.id && (
+                    <span className="text-[11px] text-text-muted">(You)</span>
+                  )}
+                  {(isOwner || member.id === currentUser.id) && onOpenTaskBuilder && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenTaskBuilder(member.id)}
+                      className="btn btn-ghost btn-xs text-text-muted hover:text-accent ml-1"
+                      title={
+                        member.id === currentUser.id
+                          ? 'Add task for yourself'
+                          : `Add task for ${member.display_name}`
+                      }
+                    >
+                      <Plus size={12} />
+                      <span className="text-[11px]">Add Task</span>
+                    </button>
+                  )}
                 </>
               ) : (
                 <span className="text-sm font-medium text-warning">
@@ -189,9 +210,25 @@ export function TaskList({
                     : 'border-border/40 text-text-muted text-xs'
                 }`}
               >
-                {isOwner
-                  ? `Drop tasks here to assign to ${member?.display_name || 'this member'}`
-                  : 'No tasks assigned yet'}
+                {isOwner ? (
+                  `Drop tasks here to assign to ${member?.display_name || 'this member'}`
+                ) : member?.id === currentUser.id ? (
+                  <div className="flex flex-col items-center gap-2 py-1">
+                    <span>You don&apos;t have any tasks in this project yet.</span>
+                    {onOpenTaskBuilder && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => onOpenTaskBuilder(currentUser.id)}
+                      >
+                        <Plus size={14} />
+                        Add Task for Yourself
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  'No tasks assigned yet'
+                )}
               </div>
             ) : (
               <div className="space-y-1">

@@ -52,6 +52,7 @@ export function ProjectDetailContent({
 }: ProjectDetailContentProps) {
   const [taskList, setTaskList] = useState<Task[]>(tasks);
   const [showTaskBuilder, setShowTaskBuilder] = useState(false);
+  const [selectedAssigneeForBuilder, setSelectedAssigneeForBuilder] = useState<string | null>(null);
   const [showEditProject, setShowEditProject] = useState(false);
   const [showAddCollaborator, setShowAddCollaborator] = useState(false);
   const [selectedTask, setSelectedTask] = useState<Task | null>(null);
@@ -282,6 +283,7 @@ export function ProjectDetailContent({
   };
 
   const isOwner = currentUser.is_owner;
+  const isProjectMember = isOwner || members.some((m) => m.id === currentUser.id);
 
   // Group tasks by assignee using reactive taskList
   const topLevelTasks = taskList
@@ -530,13 +532,16 @@ export function ProjectDetailContent({
       {/* Tasks section */}
       <div className="flex items-center justify-between mb-4">
         <h2 className="section-label !mb-0">Tasks</h2>
-        {isOwner && (
+        {isProjectMember && (
           <button
             className="btn btn-primary btn-sm"
-            onClick={() => setShowTaskBuilder(true)}
+            onClick={() => {
+              setSelectedAssigneeForBuilder(isOwner ? null : currentUser.id);
+              setShowTaskBuilder(true);
+            }}
           >
             <Plus size={14} />
-            Add Tasks
+            {isOwner ? 'Add Tasks' : 'Add Task'}
           </button>
         )}
       </div>
@@ -553,6 +558,10 @@ export function ProjectDetailContent({
           onToggleTask={handleToggleTask}
           onToggleSequential={handleToggleSequential}
           onReorderTasks={handleReorderTasks}
+          onOpenTaskBuilder={(assigneeId) => {
+            setSelectedAssigneeForBuilder(assigneeId || (isOwner ? null : currentUser.id));
+            setShowTaskBuilder(true);
+          }}
         />
       ) : (
         <div className="card text-center py-12">
@@ -560,15 +569,20 @@ export function ProjectDetailContent({
           <p className="text-text-muted text-sm mb-4">
             {isOwner
               ? 'Use the Dynamic Task Builder to create tasks for your team.'
-              : 'Your project owner will assign tasks to you soon.'}
+              : isProjectMember
+                ? 'You can open a task for yourself or wait for your project owner to assign tasks.'
+                : 'Your project owner will assign tasks to you soon.'}
           </p>
-          {isOwner && (
+          {isProjectMember && (
             <button
               className="btn btn-primary"
-              onClick={() => setShowTaskBuilder(true)}
+              onClick={() => {
+                setSelectedAssigneeForBuilder(isOwner ? null : currentUser.id);
+                setShowTaskBuilder(true);
+              }}
             >
               <Plus size={16} />
-              Create Tasks
+              {isOwner ? 'Create Tasks' : 'Create Task'}
             </button>
           )}
         </div>
@@ -594,7 +608,11 @@ export function ProjectDetailContent({
           projectId={project.id}
           members={members}
           currentUser={currentUser}
-          onClose={() => setShowTaskBuilder(false)}
+          defaultAssigneeId={selectedAssigneeForBuilder || undefined}
+          onClose={() => {
+            setShowTaskBuilder(false);
+            setSelectedAssigneeForBuilder(null);
+          }}
         />
       )}
 

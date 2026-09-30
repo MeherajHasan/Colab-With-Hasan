@@ -44,7 +44,7 @@ interface TaskInput {
 }
 
 /**
- * Create a batch of tasks (Owner only, FR12/FR13)
+ * Create a batch of tasks (Owner or Project Member for themselves)
  */
 export async function createTaskBatch(data: {
   projectId: string;
@@ -52,24 +52,42 @@ export async function createTaskBatch(data: {
   isSequential: boolean;
   tasks: TaskInput[];
 }) {
-  const { profile, supabase } = await requireOwner();
+  const { user, profile, admin } = await getCallerWithRole();
 
-  // Validate the assignee is a member of the project (or is the owner)
-  if (data.assignedTo !== profile.id) {
-    const { data: membership } = await supabase
+  // If not owner, the caller can ONLY create tasks for themselves in projects they belong to
+  if (!profile.is_owner) {
+    if (data.assignedTo !== user.id) {
+      return { error: 'You can only create tasks for yourself.' };
+    }
+
+    const { data: membership } = await admin
       .from('project_members')
       .select('id')
       .eq('project_id', data.projectId)
-      .eq('user_id', data.assignedTo)
+      .eq('user_id', user.id)
       .single();
 
     if (!membership) {
-      return { error: 'The selected user is not a member of this project.' };
+      return { error: 'You are not a member of this project.' };
+    }
+  } else {
+    // If owner, validate the assignee is a member of the project (or is the owner)
+    if (data.assignedTo !== profile.id) {
+      const { data: membership } = await admin
+        .from('project_members')
+        .select('id')
+        .eq('project_id', data.projectId)
+        .eq('user_id', data.assignedTo)
+        .single();
+
+      if (!membership) {
+        return { error: 'The selected user is not a member of this project.' };
+      }
     }
   }
 
   // Get the current max order_index for top-level tasks in this project
-  const { data: existingTasks } = await supabase
+  const { data: existingTasks } = await admin
     .from('tasks')
     .select('order_index')
     .eq('project_id', data.projectId)
@@ -82,8 +100,8 @@ export async function createTaskBatch(data: {
   const createdTaskIds: string[] = [];
 
   for (const task of data.tasks) {
-    // Insert parent task
-    const { data: parentTask, error: parentError } = await supabase
+    // Insert parent task using admin client
+    const { data: parentTask, error: parentError } = await admin
       .from('tasks')
       .insert({
         project_id: data.projectId,
@@ -111,7 +129,7 @@ export async function createTaskBatch(data: {
         order_index: idx,
       }));
 
-      const { error: subError } = await supabase
+      const { error: subError } = await admin
         .from('tasks')
         .insert(subtaskRows);
 
@@ -119,10 +137,8 @@ export async function createTaskBatch(data: {
     }
   }
 
-  // Send notification email to assignee (if not self-assigning)
-  if (data.assignedTo !== profile.id) {
-    const admin = createAdminClient();
-
+  // Case A: Owner assigned tasks to a collaborator -> notify collaborator
+  if (profile.is_owner && data.assignedTo !== profile.id) {
     const { data: assigneeProfile } = await admin
       .from('profiles')
       .select('email, display_name')
@@ -159,6 +175,26 @@ export async function createTaskBatch(data: {
           false
         ),
       }).catch((e) => console.error('Failed to send assignment email:', e));
+    }
+  }
+
+  // Case B: Collaborator opened tasks for themselves -> notify project owner
+  if (!profile.is_owner) {
+    const { data: project } = await admin
+      .from('projects')
+      .select('name, owner_id')
+      .eq('id', data.projectId)
+      .single();
+
+    if (project && project.owner_id && project.owner_id !== user.id) {
+      await createInAppNotification({
+        userId: project.owner_id,
+        type: 'task_assigned',
+        title: `New task opened by ${profile.display_name}`,
+        message: `${profile.display_name} added ${data.tasks.length} task(s) for themselves in ${project.name}.`,
+        projectId: data.projectId,
+        taskId: createdTaskIds[0] || null,
+      });
     }
   }
 

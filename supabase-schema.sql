@@ -401,6 +401,13 @@ with check (
   project_id in (select id from public.projects where owner_id = auth.uid())
 );
 
+-- Project members can insert tasks for themselves in their assigned projects
+create policy "tasks_member_insert" on public.tasks for insert
+with check (
+  assigned_to = auth.uid()
+  and project_id in (select project_id from public.project_members where user_id = auth.uid())
+);
+
 -- Owner can update any task
 create policy "tasks_owner_update" on public.tasks for update
 using (

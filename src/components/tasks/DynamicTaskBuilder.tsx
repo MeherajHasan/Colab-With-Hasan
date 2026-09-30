@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, Loader2, Plus, Trash2, ChevronDown, ChevronRight, AlertTriangle } from 'lucide-react';
-import { RichTextarea } from '@/components/ui';
+import { RichTextarea, CollaboratorBadge } from '@/components/ui';
 import { createTaskBatch } from '@/app/actions/tasks';
 import { useRouter } from 'next/navigation';
 import type { Profile } from '@/lib/types';
@@ -35,6 +35,7 @@ interface DynamicTaskBuilderProps {
   members: Profile[];
   currentUser: Profile;
   onClose: () => void;
+  defaultAssigneeId?: string;
 }
 
 export function DynamicTaskBuilder({
@@ -42,10 +43,14 @@ export function DynamicTaskBuilder({
   members,
   currentUser,
   onClose,
+  defaultAssigneeId,
 }: DynamicTaskBuilderProps) {
   const [error, setError] = useState<string | null>(null);
   const [expandedSubtasks, setExpandedSubtasks] = useState<Record<number, boolean>>({});
   const router = useRouter();
+
+  const isOwner = currentUser.is_owner;
+  const initialAssignee = isOwner ? defaultAssigneeId || '' : currentUser.id;
 
   const {
     register,
@@ -56,7 +61,7 @@ export function DynamicTaskBuilder({
   } = useForm<BatchValues>({
     resolver: zodResolver(batchSchema),
     defaultValues: {
-      assignedTo: '',
+      assignedTo: initialAssignee,
       isSequential: false,
       tasks: [{ title: '', description: '', subtasks: [] }],
     },
@@ -73,7 +78,7 @@ export function DynamicTaskBuilder({
     setError(null);
     const result = await createTaskBatch({
       projectId,
-      assignedTo: values.assignedTo,
+      assignedTo: isOwner ? values.assignedTo : currentUser.id,
       isSequential: values.isSequential,
       tasks: values.tasks.map((t) => ({
         title: t.title,
@@ -120,10 +125,12 @@ export function DynamicTaskBuilder({
           <div className="flex items-center justify-between p-6 pb-4 border-b border-border">
             <div>
               <h2 className="text-lg font-semibold text-text-primary">
-                Dynamic Task Builder
+                {isOwner ? 'Dynamic Task Builder' : 'Add Tasks for Yourself'}
               </h2>
               <p className="text-sm text-text-secondary mt-0.5">
-                Add tasks dynamically — set sequencing, add subtasks, assign to a team member.
+                {isOwner
+                  ? 'Add tasks dynamically — set sequencing, add subtasks, assign to a team member.'
+                  : 'Open tasks assigned to yourself — add descriptions, subtasks, or set sequencing.'}
               </p>
             </div>
             <button
@@ -153,18 +160,39 @@ export function DynamicTaskBuilder({
                   <label className="block text-sm font-medium text-text-secondary mb-1.5">
                     Assign to *
                   </label>
-                  <select {...register('assignedTo')}>
-                    <option value="">Select a team member</option>
-                    {assignableMembers.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.display_name} {m.is_owner ? '(Owner)' : ''}
-                      </option>
-                    ))}
-                  </select>
-                  {errors.assignedTo && (
-                    <p className="mt-1 text-xs text-danger">
-                      {errors.assignedTo.message}
-                    </p>
+                  {isOwner ? (
+                    <>
+                      <select {...register('assignedTo')}>
+                        <option value="">Select a team member</option>
+                        {assignableMembers.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.display_name} {m.is_owner ? '(Owner)' : ''}
+                          </option>
+                        ))}
+                      </select>
+                      {errors.assignedTo && (
+                        <p className="mt-1 text-xs text-danger">
+                          {errors.assignedTo.message}
+                        </p>
+                      )}
+                    </>
+                  ) : (
+                    <div className="flex items-center gap-2.5 p-2.5 rounded-[var(--radius)] bg-bg-primary border border-border">
+                      <CollaboratorBadge name={currentUser.display_name} size="sm" />
+                      <div className="min-w-0">
+                        <span className="text-sm font-medium text-text-primary block truncate">
+                          {currentUser.display_name}
+                        </span>
+                        <span className="text-[11px] text-text-muted block">
+                          Assigned to yourself
+                        </span>
+                      </div>
+                      <input
+                        type="hidden"
+                        {...register('assignedTo')}
+                        value={currentUser.id}
+                      />
+                    </div>
                   )}
                 </div>
 
