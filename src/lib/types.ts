@@ -71,6 +71,7 @@ export interface Task {
   project_id: string;
   parent_task_id: string | null;
   assigned_to: string | null;
+  created_by?: string | null;
   title: string;
   description: string | null;
   is_sequential: boolean;

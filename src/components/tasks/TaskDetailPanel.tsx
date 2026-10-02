@@ -84,7 +84,10 @@ export function TaskDetailPanel({
 
   const isOwner = currentUser.is_owner;
   const isAssignee = task.assigned_to === currentUser.id;
+  const isCreator = Boolean(task.created_by && task.created_by === currentUser.id);
   const canComment = isAssignee || isOwner;
+  const canEdit = isOwner || isCreator;
+  const canDelete = isOwner || isCreator;
   const assignee = members.find((m) => m.id === task.assigned_to);
 
   // Fetch comments
@@ -291,7 +294,7 @@ export function TaskDetailPanel({
           <div className="flex-1 overflow-y-auto p-5 space-y-6">
             {/* Title + Description */}
             <div>
-              {editingTitle && isOwner ? (
+              {editingTitle && canEdit ? (
                 <div className="space-y-3">
                   <input
                     type="text"
@@ -333,9 +336,10 @@ export function TaskDetailPanel({
                     <h3 className="text-lg font-semibold text-text-primary flex-1">
                       {currentTitle}
                     </h3>
-                    {isOwner && (
+                    {canEdit && (
                       <button
                         className="btn btn-icon btn-ghost flex-shrink-0"
+                        title="Edit task"
                         onClick={() => {
                           setEditTitle(currentTitle);
                           setEditDesc(currentDesc);
@@ -446,29 +450,33 @@ export function TaskDetailPanel({
               )}
             </div>
 
-            {/* Owner actions */}
-            {isOwner && (
+            {/* Task actions */}
+            {(isOwner || canDelete) && (
               <div className="flex flex-wrap gap-2">
-                <button
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => setShowReassign(true)}
-                >
-                  <UserCheck size={14} />
-                  Reassign
-                </button>
-                <button
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => setShowResetConfirm(true)}
-                >
-                  <RotateCcw size={14} />
-                  Reset Progress
-                </button>
+                {isOwner && (
+                  <>
+                    <button
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => setShowReassign(true)}
+                    >
+                      <UserCheck size={14} />
+                      Reassign
+                    </button>
+                    <button
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => setShowResetConfirm(true)}
+                    >
+                      <RotateCcw size={14} />
+                      Reset Progress
+                    </button>
+                  </>
+                )}
                 <button
                   className="btn btn-danger btn-sm"
                   onClick={() => setShowDeleteConfirm(true)}
                 >
                   <Trash2 size={14} />
-                  Delete
+                  Delete Task
                 </button>
               </div>
             )}
@@ -507,7 +515,7 @@ export function TaskDetailPanel({
                             {st.title}
                           </span>
                         </div>
-                        {isOwner && (
+                        {(isOwner || (st.created_by && st.created_by === currentUser.id)) && (
                           <button
                             type="button"
                             title="Delete subtask"
@@ -568,7 +576,7 @@ export function TaskDetailPanel({
               )}
 
               {/* Comment input */}
-              {canComment && (
+              {canComment ? (
                 <div className="flex items-end gap-2 mt-3">
                   <textarea
                     rows={2}
@@ -594,6 +602,10 @@ export function TaskDetailPanel({
                       <Send size={14} />
                     )}
                   </button>
+                </div>
+              ) : (
+                <div className="mt-3 p-3 rounded-[var(--radius)] bg-bg-primary border border-border/60 text-xs text-text-muted text-center leading-relaxed">
+                  Only the assigned collaborator ({assignee?.display_name || 'assignee'}) and the project owner can comment on or complete this task.
                 </div>
               )}
             </div>

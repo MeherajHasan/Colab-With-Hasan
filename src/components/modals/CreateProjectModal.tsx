@@ -1,6 +1,6 @@
 'use client';
 
-import { useForm } from 'react-hook-form';
+import { useForm, Controller } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { useState } from 'react';
@@ -8,6 +8,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { X, Loader2 } from 'lucide-react';
 import { createProject } from '@/app/actions/projects';
 import { useRouter } from 'next/navigation';
+import { RichTextarea } from '@/components/ui';
 import type { Profile } from '@/lib/types';
 
 const projectSchema = z.object({
@@ -49,6 +50,7 @@ export function CreateProjectModal({
   const {
     register,
     handleSubmit,
+    control,
     formState: { errors, isSubmitting },
     setValue,
     watch,
@@ -158,10 +160,17 @@ export function CreateProjectModal({
               <label className="block text-sm font-medium text-text-secondary mb-1.5">
                 Description
               </label>
-              <textarea
-                rows={3}
-                placeholder="Brief description of the project (optional)"
-                {...register('description')}
+              <Controller
+                name="description"
+                control={control}
+                render={({ field }) => (
+                  <RichTextarea
+                    value={field.value || ''}
+                    onChange={field.onChange}
+                    placeholder="Brief description of the project (optional) — Use toolbar or markdown to format, add lists, tables, etc."
+                    minRows={3}
+                  />
+                )}
               />
             </div>
 

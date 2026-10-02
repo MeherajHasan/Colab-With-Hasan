@@ -13,9 +13,12 @@ interface InlineNode {
 }
 
 interface Block {
-  type: 'p' | 'ul' | 'ol';
+  type: 'p' | 'ul' | 'ol' | 'table';
   lines?: string[];
   items?: string[];
+  headers?: string[];
+  alignments?: ('left' | 'center' | 'right')[];
+  rows?: string[][];
 }
 
 export function FormattedText({ content, className = '' }: FormattedTextProps) {
@@ -52,6 +55,65 @@ export function FormattedText({ content, className = '' }: FormattedTextProps) {
           );
         }
 
+        if (block.type === 'table') {
+          return (
+            <div
+              key={bIdx}
+              className="my-3 overflow-x-auto rounded-[var(--radius)] border border-border bg-bg-secondary/40 shadow-sm"
+            >
+              <table className="w-full text-left text-xs sm:text-sm border-collapse">
+                <thead className="bg-bg-elevated/80 text-text-primary border-b border-border">
+                  <tr>
+                    {block.headers?.map((h, hIdx) => {
+                      const align = block.alignments?.[hIdx] || 'left';
+                      return (
+                        <th
+                          key={hIdx}
+                          className={`py-2 px-3 font-semibold border-r border-border/40 last:border-r-0 ${
+                            align === 'center'
+                              ? 'text-center'
+                              : align === 'right'
+                              ? 'text-right'
+                              : 'text-left'
+                          }`}
+                        >
+                          {renderInlineNodes(parseInline(h))}
+                        </th>
+                      );
+                    })}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border/30">
+                  {block.rows?.map((row, rIdx) => (
+                    <tr
+                      key={rIdx}
+                      className="hover:bg-bg-elevated/30 transition-colors odd:bg-transparent even:bg-bg-elevated/15"
+                    >
+                      {row.map((cell, cIdx) => {
+                        const align = block.alignments?.[cIdx] || 'left';
+                        return (
+                          <td
+                            key={cIdx}
+                            className={`py-2 px-3 border-r border-border/40 last:border-r-0 text-text-secondary ${
+                              align === 'center'
+                                ? 'text-center'
+                                : align === 'right'
+                                ? 'text-right'
+                                : 'text-left'
+                            }`}
+                          >
+                            {renderInlineNodes(parseInline(cell))}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          );
+        }
+
         // Paragraph
         return (
           <p key={bIdx} className="leading-relaxed">
@@ -68,6 +130,36 @@ export function FormattedText({ content, className = '' }: FormattedTextProps) {
   );
 }
 
+function isTableDelimiter(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed.includes('-')) return false;
+  let inner = trimmed;
+  if (inner.startsWith('|')) inner = inner.slice(1);
+  if (inner.endsWith('|')) inner = inner.slice(0, -1);
+  const cells = inner.split('|');
+  if (cells.length === 0) return false;
+  return cells.every((cell) => /^\s*:?-{2,}:?\s*$/.test(cell));
+}
+
+function parseTableLine(line: string): string[] {
+  let trimmed = line.trim();
+  if (trimmed.startsWith('|')) trimmed = trimmed.slice(1);
+  if (trimmed.endsWith('|')) trimmed = trimmed.slice(0, -1);
+  return trimmed.split('|').map((c) => c.trim());
+}
+
+function parseAlignments(delimiterLine: string): ('left' | 'center' | 'right')[] {
+  const cells = parseTableLine(delimiterLine);
+  return cells.map((cell) => {
+    const trimmed = cell.trim();
+    const leftColon = trimmed.startsWith(':');
+    const rightColon = trimmed.endsWith(':');
+    if (leftColon && rightColon) return 'center';
+    if (rightColon) return 'right';
+    return 'left';
+  });
+}
+
 function parseBlocks(rawText: string): Block[] {
   // Normalize line endings
   const text = rawText.replace(/\r\n/g, '\n');
@@ -82,6 +174,43 @@ function parseBlocks(rawText: string): Block[] {
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
+
+      // Check if this line is the start of a markdown table
+      if (
+        line.includes('|') &&
+        i + 1 < lines.length &&
+        isTableDelimiter(lines[i + 1])
+      ) {
+        if (currentList) {
+          blocks.push(currentList);
+          currentList = null;
+        }
+
+        const headers = parseTableLine(line);
+        const alignments = parseAlignments(lines[i + 1]);
+        const rows: string[][] = [];
+
+        i += 2; // Move past header and delimiter line
+        while (i < lines.length && lines[i].includes('|') && !isTableDelimiter(lines[i])) {
+          const rowCells = parseTableLine(lines[i]);
+          // Normalize row length to match header column count
+          while (rowCells.length < headers.length) {
+            rowCells.push('');
+          }
+          rows.push(rowCells.slice(0, headers.length));
+          i++;
+        }
+        i--; // Step back one line as loop will increment
+
+        blocks.push({
+          type: 'table',
+          headers,
+          alignments,
+          rows,
+        });
+        continue;
+      }
+
       const ulMatch = line.match(/^\s*[-*•]\s+(.*)$/);
       const olMatch = line.match(/^\s*(\d+)[\.\)]\s+(.*)$/);
 
@@ -103,12 +232,17 @@ function parseBlocks(rawText: string): Block[] {
           currentList = null;
         }
 
-        // Collect consecutive non-list lines within this section
+        // Collect consecutive non-list, non-table lines within this section
         const pLines: string[] = [line];
         while (
           i + 1 < lines.length &&
           !lines[i + 1].match(/^\s*[-*•]\s+/) &&
-          !lines[i + 1].match(/^\s*\d+[\.\)]\s+/)
+          !lines[i + 1].match(/^\s*\d+[\.\)]\s+/) &&
+          !(
+            lines[i + 1].includes('|') &&
+            i + 2 < lines.length &&
+            isTableDelimiter(lines[i + 2])
+          )
         ) {
           i++;
           pLines.push(lines[i]);

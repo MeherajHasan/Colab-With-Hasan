@@ -71,7 +71,9 @@ export function TaskRow({
 
   const isOwner = currentUser.is_owner;
   const isAssignee = task.assigned_to === currentUser.id;
+  const isCreator = Boolean(task.created_by && task.created_by === currentUser.id);
   const canInteract = isAssignee || isOwner;
+  const canDelete = isOwner || isCreator;
 
   // Compute lock state: locked if sequential and any prior sibling is still pending
   const isLocked =
@@ -199,7 +201,9 @@ export function TaskRow({
           title={
             isLocked
               ? `Complete "${previousTask?.title || 'the previous task'}" first`
-              : undefined
+              : !canInteract
+                ? 'Only the assigned collaborator or project owner can check/uncheck this task'
+                : undefined
           }
         >
           <AnimatePresence>
@@ -314,8 +318,8 @@ export function TaskRow({
           </button>
         )}
 
-        {/* Owner delete button */}
-        {isOwner && (
+        {/* Delete button (Owner or task creator) */}
+        {canDelete && (
           <button
             type="button"
             title={isSubtask ? 'Delete subtask' : 'Delete task'}

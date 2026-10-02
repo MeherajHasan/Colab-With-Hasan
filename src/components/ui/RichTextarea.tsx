@@ -1,7 +1,20 @@
 'use client';
 
-import React, { useRef, useState } from 'react';
-import { Bold, Italic, Underline, List, ListOrdered, Eye, Edit3 } from 'lucide-react';
+import React, { useRef, useState, useEffect } from 'react';
+import {
+  Bold,
+  Italic,
+  Underline,
+  List,
+  ListOrdered,
+  Eye,
+  Edit3,
+  Table,
+  Plus,
+  Minus,
+  Trash2,
+  ChevronDown,
+} from 'lucide-react';
 import { FormattedText } from './FormattedText';
 
 interface RichTextareaProps {
@@ -22,7 +35,240 @@ export function RichTextarea({
   disabled = false,
 }: RichTextareaProps) {
   const [isPreview, setIsPreview] = useState(false);
+  const [showTableMenu, setShowTableMenu] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const tableMenuRef = useRef<HTMLDivElement>(null);
+
+  // Close table menu when clicking outside
+  useEffect(() => {
+    function onMouseDown(e: MouseEvent) {
+      if (tableMenuRef.current && !tableMenuRef.current.contains(e.target as Node)) {
+        setShowTableMenu(false);
+      }
+    }
+    if (showTableMenu) {
+      document.addEventListener('mousedown', onMouseDown);
+      return () => document.removeEventListener('mousedown', onMouseDown);
+    }
+  }, [showTableMenu]);
+
+  // Helper to parse table structure surrounding the cursor
+  const getTableInfo = () => {
+    const textarea = textareaRef.current;
+    if (!textarea) return null;
+    const cursor = textarea.selectionStart;
+    const lines = value.split('\n');
+
+    let charCount = 0;
+    let cursorLine = 0;
+    for (let i = 0; i < lines.length; i++) {
+      const nextChar = charCount + lines[i].length + 1;
+      if (cursor >= charCount && cursor <= nextChar) {
+        cursorLine = i;
+        break;
+      }
+      charCount = nextChar;
+    }
+
+    if (!lines[cursorLine] || !lines[cursorLine].includes('|')) {
+      return null;
+    }
+
+    let startLine = cursorLine;
+    while (startLine > 0 && lines[startLine - 1].includes('|')) {
+      startLine--;
+    }
+
+    let endLine = cursorLine;
+    while (endLine < lines.length - 1 && lines[endLine + 1].includes('|')) {
+      endLine++;
+    }
+
+    if (endLine - startLine < 1) {
+      return null;
+    }
+
+    let delimLineIndex = -1;
+    for (let i = startLine; i <= endLine; i++) {
+      if (lines[i].includes('---')) {
+        delimLineIndex = i;
+        break;
+      }
+    }
+
+    if (delimLineIndex === -1) {
+      return null;
+    }
+
+    let lineStartPos = 0;
+    for (let i = 0; i < cursorLine; i++) {
+      lineStartPos += lines[i].length + 1;
+    }
+    const offsetInLine = Math.max(0, cursor - lineStartPos);
+    const textBefore = lines[cursorLine].slice(0, offsetInLine);
+    const pipeCount = (textBefore.match(/\|/g) || []).length;
+    const colIndex = Math.max(0, lines[cursorLine].trim().startsWith('|') ? pipeCount - 1 : pipeCount);
+
+    return {
+      lines,
+      startLine,
+      endLine,
+      cursorLine,
+      delimLineIndex,
+      colIndex,
+    };
+  };
+
+  const handleInsertTable = () => {
+    const textarea = textareaRef.current;
+    if (!textarea) return;
+
+    const cursor = textarea.selectionStart;
+    const prefix = value.slice(0, cursor);
+    const suffix = value.slice(cursor);
+
+    const needsLeadingNewline = prefix.length > 0 && !prefix.endsWith('\n\n');
+    const lead = needsLeadingNewline ? (prefix.endsWith('\n') ? '\n' : '\n\n') : '';
+    const trail = suffix.startsWith('\n') ? '' : '\n';
+
+    const tableTemplate = `${lead}| Column 1 | Column 2 | Column 3 |\n| --- | --- | --- |\n| Item 1 | Item 2 | Item 3 |\n| Item 4 | Item 5 | Item 6 |${trail}`;
+
+    const newText = prefix + tableTemplate + suffix;
+    onChange(newText);
+    setShowTableMenu(false);
+
+    requestAnimationFrame(() => {
+      if (textareaRef.current) {
+        textareaRef.current.focus();
+        const pos = (prefix + tableTemplate).length;
+        textareaRef.current.setSelectionRange(pos, pos);
+      }
+    });
+  };
+
+  const handleAddRow = () => {
+    const info = getTableInfo();
+    if (!info) {
+      handleInsertTable();
+      return;
+    }
+
+    const { lines, cursorLine, delimLineIndex, endLine } = info;
+    const delim = lines[delimLineIndex];
+    let rawDelim = delim.trim();
+    if (rawDelim.startsWith('|')) rawDelim = rawDelim.slice(1);
+    if (rawDelim.endsWith('|')) rawDelim = rawDelim.slice(0, -1);
+    const colCount = Math.max(1, rawDelim.split('|').length);
+
+    const newRowCells = Array(colCount).fill('Cell');
+    const newRow = `| ${newRowCells.join(' | ')} |`;
+
+    const insertIndex = cursorLine > delimLineIndex ? cursorLine + 1 : endLine + 1;
+    lines.splice(insertIndex, 0, newRow);
+
+    const newText = lines.join('\n');
+    onChange(newText);
+    setShowTableMenu(false);
+
+    requestAnimationFrame(() => {
+      if (textareaRef.current) {
+        textareaRef.current.focus();
+        let pos = 0;
+        for (let i = 0; i <= insertIndex; i++) {
+          pos += lines[i].length + 1;
+        }
+        textareaRef.current.setSelectionRange(pos - 1, pos - 1);
+      }
+    });
+  };
+
+  const handleDeleteRow = () => {
+    const info = getTableInfo();
+    if (!info) return;
+
+    const { lines, cursorLine, startLine, delimLineIndex } = info;
+    // Don't delete header or delimiter line
+    if (cursorLine === startLine || cursorLine === delimLineIndex) {
+      return;
+    }
+
+    lines.splice(cursorLine, 1);
+    const newText = lines.join('\n');
+    onChange(newText);
+    setShowTableMenu(false);
+
+    requestAnimationFrame(() => {
+      if (textareaRef.current) {
+        textareaRef.current.focus();
+      }
+    });
+  };
+
+  const handleAddColumn = () => {
+    const info = getTableInfo();
+    if (!info) {
+      handleInsertTable();
+      return;
+    }
+
+    const { lines, startLine, endLine, delimLineIndex } = info;
+    for (let i = startLine; i <= endLine; i++) {
+      const line = lines[i].trim();
+      if (i === startLine) {
+        lines[i] = line.endsWith('|')
+          ? `${line.slice(0, -1)} | New Col |`
+          : `${line} | New Col |`;
+      } else if (i === delimLineIndex) {
+        lines[i] = line.endsWith('|')
+          ? `${line.slice(0, -1)} | --- |`
+          : `${line} | --- |`;
+      } else {
+        lines[i] = line.endsWith('|')
+          ? `${line.slice(0, -1)} | Cell |`
+          : `${line} | Cell |`;
+      }
+    }
+
+    const newText = lines.join('\n');
+    onChange(newText);
+    setShowTableMenu(false);
+
+    requestAnimationFrame(() => {
+      if (textareaRef.current) {
+        textareaRef.current.focus();
+      }
+    });
+  };
+
+  const handleDeleteColumn = () => {
+    const info = getTableInfo();
+    if (!info) return;
+
+    const { lines, startLine, endLine, colIndex } = info;
+
+    for (let i = startLine; i <= endLine; i++) {
+      let raw = lines[i].trim();
+      if (raw.startsWith('|')) raw = raw.slice(1);
+      if (raw.endsWith('|')) raw = raw.slice(0, -1);
+      const cells = raw.split('|');
+
+      if (cells.length > 1) {
+        const targetIndex = Math.min(colIndex, cells.length - 1);
+        cells.splice(targetIndex, 1);
+        lines[i] = `| ${cells.map((c) => c.trim()).join(' | ')} |`;
+      }
+    }
+
+    const newText = lines.join('\n');
+    onChange(newText);
+    setShowTableMenu(false);
+
+    requestAnimationFrame(() => {
+      if (textareaRef.current) {
+        textareaRef.current.focus();
+      }
+    });
+  };
 
   // Helper to wrap or insert text around current selection
   const wrapSelection = (prefix: string, suffix: string, defaultText: string) => {
@@ -268,6 +514,73 @@ export function RichTextarea({
           >
             <ListOrdered size={14} />
           </button>
+
+          <div className="w-[1px] h-4 bg-border mx-1" />
+
+          {/* Table menu dropdown */}
+          <div className="relative inline-block" ref={tableMenuRef}>
+            <button
+              type="button"
+              title="Table tools (Insert, Add/Delete Row or Column)"
+              disabled={disabled || isPreview}
+              onClick={() => setShowTableMenu(!showTableMenu)}
+              className={`p-1.5 rounded transition-colors flex items-center gap-1 ${
+                showTableMenu
+                  ? 'bg-accent/20 text-accent font-medium'
+                  : 'text-text-secondary hover:text-text-primary hover:bg-bg-elevated disabled:opacity-40'
+              }`}
+            >
+              <Table size={14} />
+              <ChevronDown size={10} className="text-text-muted" />
+            </button>
+
+            {showTableMenu && (
+              <div className="absolute left-0 top-full mt-1.5 w-52 py-1.5 bg-bg-secondary border border-border rounded-[var(--radius)] shadow-xl z-30 text-xs">
+                <button
+                  type="button"
+                  onClick={handleInsertTable}
+                  className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-bg-elevated text-text-primary transition-colors"
+                >
+                  <Table size={13} className="text-accent" />
+                  <span>Insert Table (3×3)</span>
+                </button>
+                <div className="h-[1px] bg-border my-1" />
+                <button
+                  type="button"
+                  onClick={handleAddRow}
+                  className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-bg-elevated text-text-primary transition-colors"
+                >
+                  <Plus size={13} className="text-success" />
+                  <span>Add Row Below</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDeleteRow}
+                  className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-bg-elevated text-text-secondary hover:text-danger transition-colors"
+                >
+                  <Minus size={13} className="text-danger" />
+                  <span>Delete Current Row</span>
+                </button>
+                <div className="h-[1px] bg-border my-1" />
+                <button
+                  type="button"
+                  onClick={handleAddColumn}
+                  className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-bg-elevated text-text-primary transition-colors"
+                >
+                  <Plus size={13} className="text-success" />
+                  <span>Add Column Right</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDeleteColumn}
+                  className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-bg-elevated text-text-secondary hover:text-danger transition-colors"
+                >
+                  <Trash2 size={13} className="text-danger" />
+                  <span>Delete Current Column</span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Write / Preview Tab */}

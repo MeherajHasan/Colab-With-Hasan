@@ -16,6 +16,7 @@ import {
   ProgressBar,
   CollaboratorBadge,
   ConfirmDialog,
+  FormattedText,
 } from '@/components/ui';
 import { TaskList } from '@/components/tasks/TaskList';
 import { DynamicTaskBuilder } from '@/components/tasks/DynamicTaskBuilder';
@@ -380,9 +381,7 @@ export function ProjectDetailContent({
             </div>
 
             {project.description && (
-              <p className="text-sm text-text-secondary mb-3">
-                {project.description}
-              </p>
+              <FormattedText content={project.description} className="mb-3" />
             )}
 
             <div className="flex flex-wrap items-center gap-4 text-sm">

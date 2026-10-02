@@ -106,6 +106,7 @@ export async function createTaskBatch(data: {
       .insert({
         project_id: data.projectId,
         assigned_to: data.assignedTo,
+        created_by: user.id,
         title: task.title,
         description: task.description || null,
         is_sequential: data.isSequential,
@@ -123,6 +124,7 @@ export async function createTaskBatch(data: {
         project_id: data.projectId,
         parent_task_id: parentTask.id,
         assigned_to: data.assignedTo,
+        created_by: user.id,
         title: st.title,
         description: st.description || null,
         is_sequential: data.isSequential,
@@ -325,62 +327,59 @@ export async function toggleTaskStatus(
 }
 
 /**
- * Edit task title/description/sequential (Owner only, FR20)
+ * Edit task title/description/sequential (Owner or Task Creator)
  */
 export async function editTask(
   taskId: string,
   data: { title?: string; description?: string; is_sequential?: boolean }
 ) {
-  const { profile, supabase, admin } = await requireOwner();
+  const { user, profile, admin } = await getCallerWithRole();
 
-  const updateData: Record<string, any> = {};
-  if (data.title !== undefined) updateData.title = data.title;
-  if (data.description !== undefined) updateData.description = data.description || null;
-  if (data.is_sequential !== undefined) updateData.is_sequential = data.is_sequential;
-
-  const { data: task } = await supabase
+  const { data: task } = await admin
     .from('tasks')
-    .select('title, description, project_id, assigned_to, is_sequential')
+    .select('id, title, description, project_id, assigned_to, is_sequential, created_by')
     .eq('id', taskId)
     .single();
 
   if (!task) return { error: 'Task not found.' };
 
-  // Use authenticated supabase client first so auth.uid() is preserved in triggers
-  let updateErr: any = null;
-  const { error: sbError } = await supabase
+  const isOwner = profile.is_owner;
+  const isCreator = task.created_by === user.id;
+
+  if (!isOwner && !isCreator) {
+    return { error: 'Unauthorized: Only the project owner or the creator of this task can edit it.' };
+  }
+
+  const updateData: Record<string, any> = {};
+  if (data.title !== undefined) updateData.title = data.title;
+  if (data.description !== undefined) updateData.description = data.description || null;
+
+  // Only owner can alter sequencing
+  if (isOwner && data.is_sequential !== undefined) {
+    updateData.is_sequential = data.is_sequential;
+  }
+
+  // Update using admin client
+  const { error: updateErr } = await admin
     .from('tasks')
     .update(updateData)
     .eq('id', taskId);
 
-  if (sbError) {
-    const { error: adminError } = await admin
-      .from('tasks')
-      .update(updateData)
-      .eq('id', taskId);
-    updateErr = adminError;
-  }
-
   if (updateErr) return { error: updateErr.message };
 
-  if (data.is_sequential !== undefined) {
-    const { error: subSbError } = await supabase
+  if (isOwner && data.is_sequential !== undefined) {
+    await admin
       .from('tasks')
       .update({ is_sequential: data.is_sequential })
       .eq('parent_task_id', taskId);
-
-    if (subSbError) {
-      await admin
-        .from('tasks')
-        .update({ is_sequential: data.is_sequential })
-        .eq('parent_task_id', taskId);
-    }
   }
 
-  // Notify the assigned collaborator if not self-assigned
-  if (task.assigned_to && task.assigned_to !== profile.id) {
-    try {
-      const taskTitle = data.title || task.title;
+  // Notify relevant parties
+  try {
+    const taskTitle = data.title || task.title;
+
+    // If owner updated a collaborator's task -> notify collaborator
+    if (isOwner && task.assigned_to && task.assigned_to !== user.id) {
       await createInAppNotification({
         userId: task.assigned_to,
         type: 'task_updated',
@@ -389,9 +388,29 @@ export async function editTask(
         projectId: task.project_id,
         taskId,
       });
-    } catch (notifErr) {
-      console.error('Failed to notify assignee on task edit:', notifErr);
     }
+
+    // If a member updated their task -> notify project owner
+    if (!isOwner) {
+      const { data: project } = await admin
+        .from('projects')
+        .select('name, owner_id')
+        .eq('id', task.project_id)
+        .single();
+
+      if (project && project.owner_id && project.owner_id !== user.id) {
+        await createInAppNotification({
+          userId: project.owner_id,
+          type: 'task_updated',
+          title: `Task updated by ${profile.display_name}`,
+          message: `${profile.display_name} updated "${taskTitle}" in ${project.name}.`,
+          projectId: task.project_id,
+          taskId,
+        });
+      }
+    }
+  } catch (notifErr) {
+    console.error('Failed to notify on task edit:', notifErr);
   }
 
   revalidatePath(`/projects/${task.project_id}`);
@@ -651,23 +670,52 @@ export async function reassignTask(taskId: string, newAssigneeId: string) {
 }
 
 /**
- * Delete a task (Owner only, FR22) — cascades to subtasks + comments
+ * Delete a task (Owner or Task Creator) — cascades to subtasks + comments
  */
 export async function deleteTask(taskId: string) {
   try {
-    const { admin } = await requireOwner();
+    const { user, profile, admin } = await getCallerWithRole();
 
     const { data: task } = await admin
       .from('tasks')
-      .select('project_id')
+      .select('id, project_id, title, created_by')
       .eq('id', taskId)
       .single();
 
     if (!task) return { error: 'Task not found.' };
 
+    const isOwner = profile.is_owner;
+    const isCreator = task.created_by === user.id;
+
+    if (!isOwner && !isCreator) {
+      return { error: 'Unauthorized: Only the project owner or the creator of this task can delete it.' };
+    }
+
+    // Delete subtasks first
+    await admin.from('tasks').delete().eq('parent_task_id', taskId);
+
     const { error } = await admin.from('tasks').delete().eq('id', taskId);
 
     if (error) return { error: error.message };
+
+    // If deleted by member, notify owner
+    if (!isOwner) {
+      const { data: project } = await admin
+        .from('projects')
+        .select('name, owner_id')
+        .eq('id', task.project_id)
+        .single();
+
+      if (project && project.owner_id && project.owner_id !== user.id) {
+        await createInAppNotification({
+          userId: project.owner_id,
+          type: 'task_updated',
+          title: `Task deleted by ${profile.display_name}`,
+          message: `${profile.display_name} deleted task "${task.title}" in ${project.name}.`,
+          projectId: task.project_id,
+        });
+      }
+    }
 
     revalidatePath(`/projects/${task.project_id}`);
     return { success: true };

@@ -64,6 +64,7 @@ create table if not exists public.tasks (
   project_id uuid not null references public.projects(id) on delete cascade,
   parent_task_id uuid references public.tasks(id) on delete cascade,
   assigned_to uuid references public.profiles(id),
+  created_by uuid references public.profiles(id),
   title text not null,
   description text,
   is_sequential boolean not null default false,
@@ -77,6 +78,7 @@ create table if not exists public.tasks (
 
 create index if not exists idx_tasks_project_id on public.tasks(project_id);
 create index if not exists idx_tasks_assigned_to on public.tasks(assigned_to);
+create index if not exists idx_tasks_created_by on public.tasks(created_by);
 create index if not exists idx_tasks_parent_task_id on public.tasks(parent_task_id);
 
 -- comments
@@ -170,13 +172,33 @@ begin
     return new;
   end if;
 
-  -- Non-owner: reject changes to protected columns
+  -- If caller is the task creator, allow updating title and description only
+  if old.created_by is not null and old.created_by = auth.uid() then
+    if old.assigned_to is distinct from new.assigned_to then
+      raise exception 'Only the project owner can reassign tasks.';
+    end if;
+    if old.is_sequential is distinct from new.is_sequential then
+      raise exception 'Only the project owner can change the sequential setting.';
+    end if;
+    if old.order_index is distinct from new.order_index then
+      raise exception 'Only the project owner can reorder tasks.';
+    end if;
+    if old.parent_task_id is distinct from new.parent_task_id then
+      raise exception 'Only the project owner can change task hierarchy.';
+    end if;
+    if old.project_id is distinct from new.project_id then
+      raise exception 'Only the project owner can move tasks between projects.';
+    end if;
+    return new;
+  end if;
+
+  -- Non-owner and non-creator: reject changes to protected columns
   if old.title is distinct from new.title then
-    raise exception 'Only the project owner can edit task titles.';
+    raise exception 'Only the project owner or task creator can edit task titles.';
   end if;
 
   if old.description is distinct from new.description then
-    raise exception 'Only the project owner can edit task descriptions.';
+    raise exception 'Only the project owner or task creator can edit task descriptions.';
   end if;
 
   if old.assigned_to is distinct from new.assigned_to then
@@ -425,6 +447,15 @@ using (
 create policy "tasks_assignee_status_update" on public.tasks for update
 using (assigned_to = auth.uid())
 with check (assigned_to = auth.uid());
+
+-- Task creator can update their own tasks (column restriction enforced by trigger)
+create policy "tasks_creator_update" on public.tasks for update
+using (created_by = auth.uid())
+with check (created_by = auth.uid());
+
+-- Task creator can delete their own tasks
+create policy "tasks_creator_delete" on public.tasks for delete
+using (created_by = auth.uid());
 
 
 -- ============================================================
