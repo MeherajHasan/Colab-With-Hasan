@@ -111,9 +111,24 @@ end;
 $$ language plpgsql security definer;
 
 -- 7. Update notification type constraint to include all notification types used by the app
+-- First drop the old constraint
 alter table public.notifications
   drop constraint if exists notifications_type_check;
 
+-- Delete any rows with types not in the new allowed list
+-- (these were previously blocked by old constraint or inserted via service_role)
+delete from public.notifications
+where type not in (
+  'task_assigned',
+  'task_reassigned',
+  'task_completed',
+  'task_reopened',
+  'task_updated',
+  'new_comment',
+  'project_updated'
+);
+
+-- Now safely add the new constraint (all existing rows are valid)
 alter table public.notifications
   add constraint notifications_type_check
   check (type in (
