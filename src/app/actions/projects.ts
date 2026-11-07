@@ -4,7 +4,7 @@ import { createClient } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { revalidatePath } from 'next/cache';
 import { after } from 'next/server';
-import { createInAppNotification } from '@/app/actions/notifications';
+import { createInAppNotification } from '@/lib/notify';
 
 // ---- Helpers ----
 
@@ -104,17 +104,20 @@ export async function createProject(data: {
       after(async () => {
         try {
           // Send in-app notification to each added collaborator
-          for (const collabId of collaboratorIds) {
-            if (collabId !== user.id) {
-              await createInAppNotification({
-                userId: collabId,
-                type: 'project_added',
-                title: `Added to project: ${project.name}`,
-                message: `${profile.display_name} added you to "${project.name}".`,
-                projectId: project.id,
-              });
-            }
-          }
+          // All recipients in parallel (each also gets an email)
+          await Promise.all(
+            collaboratorIds
+              .filter((collabId) => collabId !== user.id)
+              .map((collabId) =>
+                createInAppNotification({
+                  userId: collabId,
+                  type: 'project_added',
+                  title: `Added to project: ${project.name}`,
+                  message: `${profile.display_name} added you to "${project.name}".`,
+                  projectId: project.id,
+                })
+              )
+          );
         } catch (err) {
           console.error('Post-response createProject notification error:', err);
         }
@@ -202,17 +205,20 @@ export async function editProject(
           const projectName = data.name || (await admin.from('projects').select('name').eq('id', projectId).single()).data?.name || 'Project';
 
           if (members) {
-            for (const member of members) {
-              if (member.user_id !== profile.id) {
-                await createInAppNotification({
-                  userId: member.user_id,
-                  type: 'project_updated',
-                  title: `Project updated: ${projectName}`,
-                  message: `${profile.display_name} updated the project details.`,
-                  projectId,
-                });
-              }
-            }
+            // All recipients in parallel (each also gets an email)
+            await Promise.all(
+              members
+                .filter((member) => member.user_id !== profile.id)
+                .map((member) =>
+                  createInAppNotification({
+                    userId: member.user_id,
+                    type: 'project_updated',
+                    title: `Project updated: ${projectName}`,
+                    message: `${profile.display_name} updated the project details.`,
+                    projectId,
+                  })
+                )
+            );
           }
         } catch (notifErr) {
           console.error('Failed to notify project collaborators:', notifErr);

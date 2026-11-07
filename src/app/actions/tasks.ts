@@ -5,7 +5,7 @@ import { createAdminClient } from '@/lib/supabase/admin';
 import { revalidatePath } from 'next/cache';
 import { after } from 'next/server';
 import { sendEmail, taskAssignmentEmailHtml } from '@/lib/email';
-import { createInAppNotification } from '@/app/actions/notifications';
+import { createInAppNotification } from '@/lib/notify';
 
 // ---- Helpers ----
 
@@ -148,7 +148,7 @@ export async function createTaskBatch(data: {
       if (profile.is_owner && data.assignedTo !== profile.id) {
         const { data: assigneeProfile } = await admin
           .from('profiles')
-          .select('email, display_name')
+          .select('email, display_name, is_active')
           .eq('id', data.assignedTo)
           .single();
 
@@ -167,10 +167,11 @@ export async function createTaskBatch(data: {
             message: `${profile.display_name} assigned you ${data.tasks.length} task(s).`,
             projectId: data.projectId,
             taskId: createdTaskIds[0] || null,
+            email: false, // the task-assignment email below is sent instead
           });
 
           // Send email notification (already off the response path inside after())
-          await sendEmail({
+          if (assigneeProfile.email && assigneeProfile.is_active !== false) await sendEmail({
             to: assigneeProfile.email,
             subject: `New Task Assigned — ${project.name}`,
             html: taskAssignmentEmailHtml(
@@ -300,16 +301,19 @@ export async function toggleTaskStatus(
               .single();
 
             if (owners) {
-              for (const owner of owners) {
-                await createInAppNotification({
-                  userId: owner.id,
-                  type: 'task_completed',
-                  title: `Task completed: ${task.title}`,
-                  message: `${profile.display_name} completed "${task.title}"${proj ? ` in ${proj.name}` : ''}.`,
-                  projectId: task.project_id,
-                  taskId: task.id,
-                });
-              }
+              // All recipients in parallel (each also gets an email)
+              await Promise.all(
+                owners.map((owner) =>
+                  createInAppNotification({
+                    userId: owner.id,
+                    type: 'task_completed',
+                    title: `Task completed: ${task.title}`,
+                    message: `${profile.display_name} completed "${task.title}"${proj ? ` in ${proj.name}` : ''}.`,
+                    projectId: task.project_id,
+                    taskId: task.id,
+                  })
+                )
+              );
             }
           }
         } else if (newStatus === 'pending') {
@@ -671,7 +675,7 @@ export async function reassignTask(taskId: string, newAssigneeId: string) {
 
         const { data: assigneeProfile } = await admin
           .from('profiles')
-          .select('email, display_name')
+          .select('email, display_name, is_active')
           .eq('id', newAssigneeId)
           .single();
 
@@ -683,10 +687,11 @@ export async function reassignTask(taskId: string, newAssigneeId: string) {
             message: `${profile.display_name} reassigned "${task.title}" to you.`,
             projectId: task.project_id,
             taskId: taskId,
+            email: false, // the reassignment email below is sent instead
           });
 
           try {
-            await sendEmail({
+            if (assigneeProfile.email && assigneeProfile.is_active !== false) await sendEmail({
               to: assigneeProfile.email,
               subject: `Task Reassigned — ${(task as any).projects?.name || 'ColabWithHasan'}`,
               html: taskAssignmentEmailHtml(
@@ -942,19 +947,22 @@ export async function addComment(
 
         const snippet = body.trim().length > 60 ? `${body.trim().slice(0, 60)}…` : body.trim();
 
-        for (const recipientId of recipients) {
-          const isDirectReply = recipientId === parentAuthorId;
-          await createInAppNotification({
-            userId: recipientId,
-            type: 'new_comment',
-            title: isDirectReply
-              ? `New reply from ${profile.display_name} on "${task.title || 'task'}"`
-              : `New comment on "${task.title || 'task'}"`,
-            message: `${profile.display_name}: "${snippet}"`,
-            projectId: task.project_id,
-            taskId: taskId,
-          });
-        }
+        // All recipients in parallel (each also gets an email)
+        await Promise.all(
+          [...recipients].map((recipientId) => {
+            const isDirectReply = recipientId === parentAuthorId;
+            return createInAppNotification({
+              userId: recipientId,
+              type: 'new_comment',
+              title: isDirectReply
+                ? `New reply from ${profile.display_name} on "${task.title || 'task'}"`
+                : `New comment on "${task.title || 'task'}"`,
+              message: `${profile.display_name}: "${snippet}"`,
+              projectId: task.project_id,
+              taskId: taskId,
+            });
+          })
+        );
       } catch (notifErr) {
         console.error('Failed to notify comment recipients:', notifErr);
       }

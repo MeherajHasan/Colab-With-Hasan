@@ -3,61 +3,9 @@
 import { createClient } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { revalidatePath } from 'next/cache';
-import type { Notification, NotificationType } from '@/lib/types';
+import type { Notification } from '@/lib/types';
 
-interface CreateNotificationParams {
-  userId: string;
-  type: NotificationType;
-  title: string;
-  message?: string | null;
-  projectId?: string | null;
-  taskId?: string | null;
-}
-
-/**
- * Creates an in-app notification for a user.
- * Includes a fallback in case the database check constraint hasn't been updated yet.
- */
-export async function createInAppNotification({
-  userId,
-  type,
-  title,
-  message = null,
-  projectId = null,
-  taskId = null,
-}: CreateNotificationParams) {
-  try {
-    const admin = createAdminClient();
-
-    // Primary insert attempt
-    const { error } = await admin.from('notifications').insert({
-      user_id: userId,
-      type,
-      title,
-      message,
-      project_id: projectId,
-      task_id: taskId,
-    });
-
-    if (error) {
-      // If check constraint violation (code 23514), fallback to allowed type 'task_reassigned'
-      if (error.code === '23514') {
-        await admin.from('notifications').insert({
-          user_id: userId,
-          type: 'task_reassigned',
-          title,
-          message,
-          project_id: projectId,
-          task_id: taskId,
-        });
-      } else {
-        console.error('Error inserting notification:', error);
-      }
-    }
-  } catch (err) {
-    console.error('Failed to create in-app notification:', err);
-  }
-}
+// createInAppNotification lives in '@/lib/notify' (server-only, not a public server action).
 
 /**
  * Get the latest notifications for the logged-in user.

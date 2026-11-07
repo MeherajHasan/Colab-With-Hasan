@@ -76,6 +76,23 @@ export async function sendEmail({ to, subject, html }: SendEmailParams) {
   }
 }
 
+// ---- Helpers ----
+
+/** Public URL of the app, used for links in emails. */
+export function appUrl() {
+  return (process.env.NEXT_PUBLIC_APP_URL || 'https://colab.meherajhasan.me').replace(/\/+$/, '');
+}
+
+/** Escape user-provided text (task titles, comments, names) before putting it in email HTML. */
+export function escapeHtml(value: string | null | undefined) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 // ---- Email templates ----
 
 export function otpEmailHtml(code: string, purpose: 'invite_setup' | 'password_reset') {
@@ -137,6 +154,10 @@ export function taskAssignmentEmailHtml(
   assignedByName: string,
   isReassignment: boolean
 ) {
+  projectName = escapeHtml(projectName);
+  taskTitle = escapeHtml(taskTitle);
+  assignedByName = escapeHtml(assignedByName);
+
   const title = isReassignment
     ? `Task Reassigned — ${projectName}`
     : `New Task Assigned — ${projectName}`;
@@ -174,7 +195,68 @@ export function taskAssignmentEmailHtml(
                       </p>
                     </div>
                     <p style="margin:0; font-size:13px; color:#6b7176;">
-                      Log in to ColabWithHasan to view your tasks and get started.
+                      <a href="${appUrl()}/dashboard" style="color:#4f8cff; text-decoration:none;">Log in to ColabWithHasan</a> to view your tasks and get started.
+                    </p>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+        </table>
+      </body>
+    </html>
+  `;
+}
+
+/**
+ * Generic email for in-app notifications (task completed, comment, project updated, ...).
+ * Same look as the other ColabWithHasan emails.
+ */
+export function notificationEmailHtml({
+  recipientName,
+  title,
+  message,
+  link,
+}: {
+  recipientName?: string | null;
+  title: string;
+  message?: string | null;
+  link: string;
+}) {
+  const greeting = recipientName ? `Hi ${escapeHtml(recipientName)},` : 'Hi,';
+
+  return `
+    <!DOCTYPE html>
+    <html>
+      <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+      </head>
+      <body style="margin:0; padding:0; background:#111417; font-family:system-ui,-apple-system,sans-serif;">
+        <table width="100%" cellpadding="0" cellspacing="0" style="background:#111417; padding:40px 20px;">
+          <tr>
+            <td align="center">
+              <table width="100%" cellpadding="0" cellspacing="0" style="max-width:460px; background:#1a1e22; border-radius:12px; border:1px solid #2a2f34; padding:40px;">
+                <tr>
+                  <td>
+                    <p style="margin:0 0 12px; font-size:14px; color:#a3a9ad;">
+                      ${greeting}
+                    </p>
+                    <h1 style="margin:0 0 16px; font-size:18px; font-weight:600; color:#f2f2f2; line-height:1.4;">
+                      ${escapeHtml(title)}
+                    </h1>
+                    ${
+                      message
+                        ? `<div style="background:#21262b; border-radius:10px; padding:16px; margin-bottom:24px;">
+                      <p style="margin:0; font-size:14px; color:#e6e6e6; line-height:1.6; white-space:pre-wrap;">${escapeHtml(message)}</p>
+                    </div>`
+                        : ''
+                    }
+                    <a href="${escapeHtml(link)}" style="display:inline-block; background:#4f8cff; color:#ffffff; text-decoration:none; font-size:14px; font-weight:600; padding:10px 18px; border-radius:8px;">
+                      Open in ColabWithHasan
+                    </a>
+                    <p style="margin:24px 0 0; font-size:12px; color:#6b7176;">
+                      You're receiving this because you're part of a project on ColabWithHasan.
                     </p>
                   </td>
                 </tr>
