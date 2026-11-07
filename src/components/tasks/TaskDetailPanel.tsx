@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   X,
@@ -30,6 +30,7 @@ import {
   deleteComment,
 } from '@/app/actions/tasks';
 import { createClient } from '@/lib/supabase/client';
+import { isSupabaseConfigured } from '@/lib/supabase/config';
 import { useRouter } from 'next/navigation';
 import type { Profile, Task, Comment } from '@/lib/types';
 
@@ -111,6 +112,55 @@ export function TaskDetailPanel({
       setLoadingComments(false);
     }
     fetchComments();
+  }, [task.id, members, currentUser]);
+
+  // Latest comment list, readable from the realtime callback without re-subscribing
+  const commentsRef = useRef(comments);
+  useEffect(() => {
+    commentsRef.current = comments;
+  }, [comments]);
+
+  // Live comments: new, edited or deleted comments (from anyone) appear in this open panel
+  // without reopening the task. Bursts are combined into one quick reload of the comments.
+  useEffect(() => {
+    if (!isSupabaseConfigured()) return;
+    const supabase = createClient();
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const reload = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(async () => {
+        timer = null;
+        const { data } = await supabase
+          .from('comments')
+          .select('*')
+          .eq('task_id', task.id)
+          .order('created_at', { ascending: true });
+        if (data) {
+          setComments(
+            data.map((c) => ({
+              ...c,
+              profile: members.find((m) => m.id === c.user_id) || (c.user_id === currentUser.id ? currentUser : undefined),
+            }))
+          );
+        }
+      }, 300);
+    };
+
+    const channel = supabase
+      .channel(`task-comments-${task.id}`)
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'comments', filter: `task_id=eq.${task.id}` }, reload)
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'comments', filter: `task_id=eq.${task.id}` }, reload)
+      // Delete events can't be filtered by task, so only react if the comment is shown here
+      .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'comments' }, (payload) => {
+        const deletedId = (payload.old as { id?: string } | null)?.id;
+        if (deletedId && commentsRef.current.some((c) => c.id === deletedId)) reload();
+      })
+      .subscribe();
+
+    return () => {
+      if (timer) clearTimeout(timer);
+      supabase.removeChannel(channel);
+    };
   }, [task.id, members, currentUser]);
 
   async function handleAddComment() {

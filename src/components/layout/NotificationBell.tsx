@@ -51,13 +51,17 @@ export function NotificationBell({ currentUser, initialUnreadCount = 0 }: Notifi
       .channel(`notifications-user-${currentUser.id}`)
       .on(
         'postgres_changes',
+        // Unfiltered: Supabase only sends this user their own notifications (row-level
+        // security), and filtered listeners proved unreliable here. The user_id check below
+        // is a second safeguard.
         {
           event: '*',
           schema: 'public',
           table: 'notifications',
-          filter: `user_id=eq.${currentUser.id}`,
         },
         (payload) => {
+          const row = payload.new as Partial<Notification> | null;
+          if (!row || row.user_id !== currentUser.id) return;
           if (payload.eventType === 'INSERT') {
             const newNotif = payload.new as Notification;
             setNotifications((prev) => [newNotif, ...prev.filter((n) => n.id !== newNotif.id)]);

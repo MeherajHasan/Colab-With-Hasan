@@ -1,6 +1,9 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
+import { useRouter } from 'next/navigation';
+import { createClient } from '@/lib/supabase/client';
+import { isSupabaseConfigured } from '@/lib/supabase/config';
 import { Plus, UserPlus, Filter } from 'lucide-react';
 import { StatusBadge, VenueBadge, ProgressBar, CollaboratorBadge } from '@/components/ui';
 import { ProjectCard } from '@/components/dashboard/ProjectCard';
@@ -75,6 +78,64 @@ export function DashboardContent({
   const [statusFilter, setStatusFilter] = useState<ProjectStatus | 'All'>('All');
   const [showAddUser, setShowAddUser] = useState(false);
   const [showCreateProject, setShowCreateProject] = useState(false);
+  const router = useRouter();
+
+  // Live dashboard: when anyone changes a project, its members, or its tasks, refresh the
+  // project list and progress bars. Bursts of changes are combined into a single refresh.
+  // Each table has its own channel so one table can't break the others.
+  const projectIdsKey = projects.map((p) => p.id).sort().join(',');
+  useEffect(() => {
+    if (!isSupabaseConfigured()) return;
+    const supabase = createClient();
+    const projectIds = projectIdsKey ? projectIdsKey.split(',') : [];
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleRefresh = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        router.refresh();
+      }, 800);
+    };
+    // Tasks of the projects shown here (progress bars)
+    const tasksChannel = projectIds.reduce(
+      (ch, id) =>
+        ch.on('postgres_changes', { event: '*', schema: 'public', table: 'tasks', filter: `project_id=eq.${id}` }, scheduleRefresh),
+      supabase.channel(`dashboard-tasks-${profile.id}`)
+    )
+      // Supabase can't filter delete events, and filtered listeners never receive them,
+      // so deleted tasks are caught with an unfiltered delete listener.
+      .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'tasks' }, scheduleRefresh);
+
+    // Projects and memberships: unfiltered. Supabase only sends this user rows they're
+    // allowed to see, and a filter can't know about a project that doesn't exist yet
+    // (a new project, or being added to one). Deletes carry only the id, so they're
+    // matched against the projects shown here.
+    const shownProjectIds = new Set(projectIds);
+    const projectsChannel = supabase
+      .channel(`dashboard-projects-${profile.id}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'projects' }, (payload) => {
+        if (payload.eventType === 'DELETE') {
+          const deletedId = (payload.old as { id?: string } | null)?.id;
+          if (!deletedId || !shownProjectIds.has(deletedId)) return;
+        }
+        scheduleRefresh();
+      });
+
+    const membersChannel = supabase
+      .channel(`dashboard-members-${profile.id}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'project_members' }, scheduleRefresh);
+
+    const channels = [
+      tasksChannel.subscribe(),
+      projectsChannel.subscribe(),
+      membersChannel.subscribe(),
+    ];
+
+    return () => {
+      if (timer) clearTimeout(timer);
+      channels.forEach((channel) => supabase.removeChannel(channel));
+    };
+  }, [profile.id, projectIdsKey, router]);
 
   // Apply filters
   const filteredProjects = projects.filter((p) => {

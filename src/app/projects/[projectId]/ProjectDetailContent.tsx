@@ -103,6 +103,10 @@ export function ProjectDetailContent({
     const supabase = createClient();
     type RowChange = { eventType: string; newRow: Partial<Task> | null; oldId: string | null };
     let pending: RowChange[] = [];
+    // Set when a comment change affects the comment-count badges shown on this page
+    let commentsChanged = false;
+    // Set when the project's details or its member list changed
+    let projectChanged = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
 
     const sameAsDisplayed = (c: RowChange) => {
@@ -130,7 +134,10 @@ export function ProjectDetailContent({
       timer = null;
       const changes = pending;
       pending = [];
-      if (changes.some((c) => !sameAsDisplayed(c))) {
+      const refreshForComments = commentsChanged || projectChanged;
+      commentsChanged = false;
+      projectChanged = false;
+      if (refreshForComments || changes.some((c) => !sameAsDisplayed(c))) {
         router.refresh();
       }
     };
@@ -155,13 +162,88 @@ export function ProjectDetailContent({
           timer = setTimeout(flush, 600);
         }
       )
+      // Supabase can't filter delete events (the filtered listener above never receives
+      // them), so deleted tasks are caught here; sameAsDisplayed() ignores deletes of tasks
+      // that aren't shown on this page.
+      .on(
+        'postgres_changes',
+        { event: 'DELETE', schema: 'public', table: 'tasks' },
+        (payload) => {
+          pending.push({
+            eventType: 'DELETE',
+            newRow: null,
+            oldId: ((payload.old as Partial<Task>)?.id as string) || null,
+          });
+          if (timer) clearTimeout(timer);
+          timer = setTimeout(flush, 600);
+        }
+      )
+      .subscribe();
+
+    // Separate channel for comments, so task updates keep working even if the comments
+    // table isn't enabled for Realtime in Supabase.
+    const commentsChannel = supabase
+      .channel(`project-comments-${project.id}`)
+      // Comment counts on task rows: a new comment by someone else on one of this project's
+      // tasks, or a deleted comment (delete events can't be filtered), refreshes the counts.
+      // Our own new comments are already counted by the server action's response.
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'comments' },
+        (payload) => {
+          const row = payload.new as { task_id?: string; user_id?: string } | null;
+          if (!row?.task_id || row.user_id === currentUser.id) return;
+          if (!taskListRef.current.some((t) => t.id === row.task_id)) return;
+          commentsChanged = true;
+          if (timer) clearTimeout(timer);
+          timer = setTimeout(flush, 600);
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'DELETE', schema: 'public', table: 'comments' },
+        () => {
+          commentsChanged = true;
+          if (timer) clearTimeout(timer);
+          timer = setTimeout(flush, 600);
+        }
+      )
+      .subscribe();
+
+    // Project details and members (unfiltered: deletes can't be filtered, and Supabase only
+    // sends rows this user may see). If the project is deleted while open, go to the dashboard,
+    // which is where the person who deleted it ends up too.
+    const scheduleProjectRefresh = () => {
+      projectChanged = true;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(flush, 600);
+    };
+    const projectChannel = supabase
+      .channel(`project-meta-${project.id}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'projects' }, (payload) => {
+        if (payload.eventType === 'DELETE') {
+          if ((payload.old as { id?: string } | null)?.id === project.id) router.push('/dashboard');
+          return;
+        }
+        if ((payload.new as { id?: string } | null)?.id === project.id) scheduleProjectRefresh();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'project_members' }, (payload) => {
+        if (payload.eventType === 'DELETE') {
+          // Only the row id is available for deletes, so refresh to be safe (removals are rare)
+          scheduleProjectRefresh();
+          return;
+        }
+        if ((payload.new as { project_id?: string } | null)?.project_id === project.id) scheduleProjectRefresh();
+      })
       .subscribe();
 
     return () => {
       if (timer) clearTimeout(timer);
       supabase.removeChannel(channel);
+      supabase.removeChannel(commentsChannel);
+      supabase.removeChannel(projectChannel);
     };
-  }, [project.id, router]);
+  }, [project.id, router, currentUser.id]);
 
   const handleToggleTask = (taskId: string, newStatus: 'pending' | 'completed') => {
     setTaskList((prev) => {
