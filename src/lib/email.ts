@@ -27,8 +27,51 @@ interface SendEmailParams {
   html: string;
 }
 
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Sends an email. Resend (from the verified meherajhasan.me domain) is used first;
+ * Gmail SMTP is only a fallback when Resend isn't configured or fails.
+ * Gmail used to go first, but mail sent through Gmail SMTP *to the same Gmail account*
+ * only lands in its Sent folder, so the admin never saw notifications addressed to them.
+ */
 export async function sendEmail({ to, subject, html }: SendEmailParams) {
-  // 1. Try Gmail SMTP first if configured (allows sending to anyone without custom domain)
+  const resend = getResendClient();
+  let lastError: string | null = null;
+
+  // 1. Resend
+  if (resend) {
+    const fromEmail = process.env.RESEND_FROM_EMAIL || 'onboarding@resend.dev';
+    // Several notifications can go out at the same moment (e.g. a comment notifies
+    // everyone on the task); retry briefly if Resend's per-second limit is hit.
+    for (let attempt = 0; attempt < 4; attempt++) {
+      try {
+        const { data, error } = await resend.emails.send({
+          from: `ColabWithHasan <${fromEmail}>`,
+          to,
+          subject,
+          html,
+        });
+
+        if (!error) return data;
+
+        // Only the per-second limit is worth retrying (daily/monthly quota errors are not)
+        if (error.name === 'rate_limit_exceeded' && attempt < 3) {
+          await sleep(700 * (attempt + 1));
+          continue;
+        }
+        console.error('Resend email error:', error);
+        lastError = error.message;
+        break;
+      } catch (err) {
+        console.error('Resend email exception:', err);
+        lastError = err instanceof Error ? err.message : 'Failed to send email';
+        break;
+      }
+    }
+  }
+
+  // 2. Gmail SMTP fallback
   const gmailTransporter = getGmailTransporter();
   if (gmailTransporter) {
     try {
@@ -39,41 +82,18 @@ export async function sendEmail({ to, subject, html }: SendEmailParams) {
         html,
       });
       return { id: info.messageId };
-    } catch (gmailErr: any) {
+    } catch (gmailErr) {
       console.error('Gmail SMTP error:', gmailErr);
-      // Fall through to Resend or simulation
+      lastError = (gmailErr instanceof Error && gmailErr.message) || lastError || 'Failed to send email';
     }
   }
 
-  // 2. Fall back to Resend
-  const resend = getResendClient();
-  const fromEmail = process.env.RESEND_FROM_EMAIL || 'onboarding@resend.dev';
+  if (lastError) return { error: lastError };
 
-  if (!resend) {
-    console.warn(
-      `[Email Simulation] To: ${to} | Subject: "${subject}". Neither GMAIL nor RESEND configured.`
-    );
-    return { id: 'simulated-email-id' };
-  }
-
-  try {
-    const { data, error } = await resend.emails.send({
-      from: `ColabWithHasan <${fromEmail}>`,
-      to,
-      subject,
-      html,
-    });
-
-    if (error) {
-      console.error('Resend email error:', error);
-      return { error: error.message };
-    }
-
-    return data;
-  } catch (err: any) {
-    console.error('Resend email exception:', err);
-    return { error: err.message || 'Failed to send email' };
-  }
+  console.warn(
+    `[Email Simulation] To: ${to} | Subject: "${subject}". Neither RESEND nor GMAIL configured.`
+  );
+  return { id: 'simulated-email-id' };
 }
 
 // ---- Helpers ----

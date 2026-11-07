@@ -145,58 +145,104 @@ export async function forcePasswordReset(userId: string) {
   return { success: true, otp };
 }
 
+/** Seconds a user must wait between self-requested reset codes. Matches the form's countdown. */
+const RESET_CODE_COOLDOWN_SECONDS = 60;
+
+/**
+ * Finds a profile by email (as typed or lowercased, surrounding spaces ignored),
+ * since the address may have been typed differently from how it was stored.
+ */
+async function findProfileByEmail(
+  admin: ReturnType<typeof createAdminClient>,
+  email: string,
+  columns: string
+) {
+  // Exact matches only (no LIKE patterns, so nothing in the input can act as a wildcard):
+  // first as typed, then lowercased.
+  const typed = String(email ?? '').trim();
+  if (!typed || typed.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(typed)) return null;
+  type Row = { id: string; email: string; is_active?: boolean };
+  for (const candidate of new Set([typed, typed.toLowerCase()])) {
+    const { data } = await admin.from('profiles').select(columns).eq('email', candidate).limit(1);
+    const row = data?.[0] as unknown as Row | undefined;
+    if (row) return row;
+  }
+  return null;
+}
+
+export type RequestPasswordResetResult =
+  | { success: true; retryAfter: number }
+  | { notRegistered: true }
+  | { deactivated: true }
+  | { rateLimited: true; retryAfter: number }
+  | { error: string };
+
 /**
  * Request password reset (self-triggered, FR4b)
- * Public — no auth required, takes only an email
+ * Public — no auth required, takes only an email.
+ * The app is invite-only, so it tells the user when an email isn't registered
+ * (instead of pretending a code was sent) and no email is sent in that case.
  */
-export async function requestPasswordReset(email: string) {
+export async function requestPasswordReset(email: string): Promise<RequestPasswordResetResult> {
   const admin = createAdminClient();
 
-  // Look up user — don't reveal whether the email exists
-  const { data: profiles } = await admin
-    .from('profiles')
-    .select('id, email')
-    .eq('email', email)
-    .limit(1);
-
-  // Always return success to prevent email enumeration
-  if (!profiles || profiles.length === 0) {
-    return { success: true };
+  const profile = await findProfileByEmail(admin, email, 'id, email, is_active');
+  if (!profile) {
+    return { notRegistered: true };
+  }
+  if (profile.is_active === false) {
+    return { deactivated: true };
   }
 
-  const profile = profiles[0];
-
-  // Rate limit: check for recent OTP (within last 2 minutes)
+  // Rate limit: one code per user per cooldown window
   const { data: recentOtps } = await admin
     .from('otp_codes')
-    .select('id')
+    .select('created_at')
     .eq('user_id', profile.id)
-    .gte('created_at', new Date(Date.now() - 2 * 60 * 1000).toISOString())
+    .gte('created_at', new Date(Date.now() - RESET_CODE_COOLDOWN_SECONDS * 1000).toISOString())
+    .order('created_at', { ascending: false })
     .limit(1);
 
   if (recentOtps && recentOtps.length > 0) {
-    return { success: true }; // Silently skip — they already have a recent code
+    const elapsed = (Date.now() - new Date(recentOtps[0].created_at).getTime()) / 1000;
+    const retryAfter = Math.min(
+      RESET_CODE_COOLDOWN_SECONDS,
+      Math.max(1, Math.ceil(RESET_CODE_COOLDOWN_SECONDS - elapsed))
+    );
+    return { rateLimited: true, retryAfter };
   }
 
   const otp = generateOtp();
   const otpHash = hashOtp(otp);
 
-  await admin.from('otp_codes').insert({
-    user_id: profile.id,
-    code_hash: otpHash,
-    purpose: 'password_reset',
-    expires_at: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
-  });
+  const { data: inserted, error: insertError } = await admin
+    .from('otp_codes')
+    .insert({
+      user_id: profile.id,
+      code_hash: otpHash,
+      purpose: 'password_reset',
+      expires_at: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+    })
+    .select('id')
+    .single();
+  if (insertError || !inserted) {
+    console.error('requestPasswordReset: could not store code:', insertError);
+    return { error: 'Could not send the code. Please try again.' };
+  }
 
-  console.log(`[OTP] Self-requested password reset OTP for ${email}: ${otp}`);
-
-  await sendEmail({
-    to: email,
+  const result = await sendEmail({
+    to: profile.email,
     subject: 'ColabWithHasan — Password Reset',
     html: otpEmailHtml(otp, 'password_reset'),
   });
+  if (result && 'error' in result && result.error) {
+    console.error('requestPasswordReset: email not sent:', result.error);
+    // Drop the unsent code so the user can retry right away instead of being rate-limited
+    await admin.from('otp_codes').delete().eq('id', inserted.id);
+    return { error: 'Could not send the code email. Please try again in a minute.' };
+  }
 
-  return { success: true };
+  return { success: true, retryAfter: RESET_CODE_COOLDOWN_SECONDS };
 }
 
 /**
@@ -210,17 +256,13 @@ export async function verifyOtpAndSetPassword(data: {
   const admin = createAdminClient();
 
   // Find the user
-  const { data: profiles } = await admin
-    .from('profiles')
-    .select('id')
-    .eq('email', data.email)
-    .limit(1);
+  const profile = await findProfileByEmail(admin, data.email, 'id');
 
-  if (!profiles || profiles.length === 0) {
+  if (!profile) {
     return { error: 'Invalid code or email.' };
   }
 
-  const userId = profiles[0].id;
+  const userId = profile.id;
   const otpHash = hashOtp(data.otp);
 
   // Find matching OTP: correct hash, not used, not expired

@@ -3,9 +3,13 @@
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { useState, useRef, useCallback } from 'react';
+import { useState, useRef, useCallback, useEffect } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { verifyOtpAndSetPassword, requestPasswordReset } from '@/app/actions/auth';
+import {
+  verifyOtpAndSetPassword,
+  requestPasswordReset,
+  type RequestPasswordResetResult,
+} from '@/app/actions/auth';
 import { Loader2, CheckCircle } from 'lucide-react';
 
 const otpSchema = z.object({
@@ -24,6 +28,11 @@ const passwordSchema = z
   });
 
 type OtpValues = z.infer<typeof otpSchema>;
+
+const NOT_REGISTERED_MESSAGE =
+  "This email isn't registered. ColabWithHasan is invite-only, so ask Hasan (the admin) to invite you.";
+const DEACTIVATED_MESSAGE =
+  'This account is deactivated. Ask Hasan (the admin) to reactivate it.';
 type PasswordValues = z.infer<typeof passwordSchema>;
 
 interface OtpPasswordFormProps {
@@ -47,10 +56,41 @@ export function OtpPasswordForm({ purpose, title, description }: OtpPasswordForm
   const [codeSentTo, setCodeSentTo] = useState<string | null>(null);
   const [resendLoading, setResendLoading] = useState(false);
   const [resendSuccess, setResendSuccess] = useState(false);
+  // Seconds left before "Resend" is enabled again (60s after each code; the server enforces it too)
+  const [cooldown, setCooldown] = useState(0);
   const [verifiedEmail, setVerifiedEmail] = useState('');
   const [verifiedOtp, setVerifiedOtp] = useState('');
 
   const router = useRouter();
+
+  // Count the resend cooldown down once a second
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const timer = setTimeout(() => setCooldown((s) => Math.max(0, s - 1)), 1000);
+    return () => clearTimeout(timer);
+  }, [cooldown]);
+
+  /**
+   * Handles the result of asking the server for a code. Returns true when a code was
+   * sent (or one was sent moments ago), false when the user has to fix something.
+   */
+  function applyRequestResult(result: RequestPasswordResetResult): boolean {
+    if ('notRegistered' in result) {
+      setError(NOT_REGISTERED_MESSAGE);
+      return false;
+    }
+    if ('deactivated' in result) {
+      setError(DEACTIVATED_MESSAGE);
+      return false;
+    }
+    if ('error' in result) {
+      setError(result.error);
+      return false;
+    }
+    // Sent now, or a code was already sent less than a minute ago: wait before resending
+    setCooldown(result.retryAfter);
+    return true;
+  }
 
   // OTP digit refs for auto-advance
   const digitRefs = useRef<(HTMLInputElement | null)[]>([]);
@@ -122,14 +162,17 @@ export function OtpPasswordForm({ purpose, title, description }: OtpPasswordForm
     if (!valid) return;
     const email = otpForm.getValues('email').trim();
     setRequestLoading(true);
+    let result: RequestPasswordResetResult;
     try {
-      await requestPasswordReset(email);
+      result = await requestPasswordReset(email);
     } catch {
       setRequestLoading(false);
       setError('Could not send the code. Please try again.');
       return;
     }
     setRequestLoading(false);
+    // Not registered / deactivated: stay here and show why (no email is sent)
+    if (!applyRequestResult(result)) return;
     setCodeSentTo(email);
     setStep('otp');
   }
@@ -165,18 +208,31 @@ export function OtpPasswordForm({ purpose, title, description }: OtpPasswordForm
     setTimeout(() => router.push('/login'), 2000);
   }
 
-  // Resend OTP
+  // Resend OTP (password reset only; disabled during the cooldown)
   async function handleResend() {
-    const email = otpForm.getValues('email');
-    if (!email) return;
+    if (cooldown > 0 || resendLoading) return;
+    setError(null);
+    const valid = await otpForm.trigger('email');
+    if (!valid) return;
+    const email = otpForm.getValues('email').trim();
     setResendLoading(true);
     setResendSuccess(false);
 
-    await requestPasswordReset(email);
-
+    let result: RequestPasswordResetResult;
+    try {
+      result = await requestPasswordReset(email);
+    } catch {
+      setResendLoading(false);
+      setError('Could not send the code. Please try again.');
+      return;
+    }
     setResendLoading(false);
-    setResendSuccess(true);
-    setTimeout(() => setResendSuccess(false), 5000);
+    if (!applyRequestResult(result)) return;
+    setCodeSentTo(email);
+    if ('success' in result) {
+      setResendSuccess(true);
+      setTimeout(() => setResendSuccess(false), 5000);
+    }
   }
 
   return (
@@ -260,8 +316,9 @@ export function OtpPasswordForm({ purpose, title, description }: OtpPasswordForm
           <form onSubmit={otpForm.handleSubmit(onOtpSubmit)} className="space-y-4">
             {codeSentTo && (
               <div className="rounded-[var(--radius)] bg-accent/10 border border-accent/20 px-4 py-3 text-sm text-text-secondary">
-                If an account exists for <span className="font-medium text-text-primary">{codeSentTo}</span>,
-                a 6-digit code is on its way. It expires in 10 minutes. Check your spam folder too.
+                We sent a 6-digit code to{' '}
+                <span className="font-medium text-text-primary">{codeSentTo}</span>. It expires in 10
+                minutes. Check your spam folder too.
               </div>
             )}
             {/* Email */}
@@ -322,21 +379,33 @@ export function OtpPasswordForm({ purpose, title, description }: OtpPasswordForm
               Verify Code
             </button>
 
-            {/* Resend */}
-            <div className="text-center">
-              <button
-                type="button"
-                onClick={handleResend}
-                disabled={resendLoading}
-                className="text-sm text-accent hover:underline disabled:opacity-50"
-              >
-                {resendLoading
-                  ? 'Sending…'
-                  : resendSuccess
-                    ? '✓ Code sent!'
-                    : "Didn't get the code? Resend"}
-              </button>
-            </div>
+            {purpose === 'password_reset' ? (
+              /* Resend, locked for a minute after each code to prevent spamming */
+              <div className="text-center space-y-1">
+                <button
+                  type="button"
+                  onClick={handleResend}
+                  disabled={resendLoading || cooldown > 0}
+                  className="text-sm text-accent hover:underline disabled:opacity-50 disabled:no-underline disabled:cursor-not-allowed"
+                >
+                  {resendLoading
+                    ? 'Sending…'
+                    : resendSuccess
+                      ? '✓ Code sent!'
+                      : "Didn't get the code? Resend"}
+                </button>
+                {cooldown > 0 && (
+                  <p className="text-xs text-text-muted" aria-live="polite">
+                    You can request a new code in {cooldown}s
+                  </p>
+                )}
+              </div>
+            ) : (
+              /* Invite codes come from the admin; users can't request one themselves */
+              <p className="text-center text-sm text-text-muted">
+                Didn&apos;t get a code? Ask Hasan (the admin) to send you a new invite code.
+              </p>
+            )}
           </form>
         )}
 
