@@ -36,14 +36,20 @@ interface OtpPasswordFormProps {
 }
 
 export function OtpPasswordForm({ purpose, title, description }: OtpPasswordFormProps) {
-  const [step, setStep] = useState<'otp' | 'password' | 'success'>('otp');
+  const searchParams = useSearchParams();
+  // Password reset starts by asking for the email and sending a code, unless the link
+  // already carries the email (then the code was sent already, e.g. by an admin reset).
+  const [step, setStep] = useState<'request' | 'otp' | 'password' | 'success'>(
+    purpose === 'password_reset' && !searchParams.get('email') ? 'request' : 'otp'
+  );
   const [error, setError] = useState<string | null>(null);
+  const [requestLoading, setRequestLoading] = useState(false);
+  const [codeSentTo, setCodeSentTo] = useState<string | null>(null);
   const [resendLoading, setResendLoading] = useState(false);
   const [resendSuccess, setResendSuccess] = useState(false);
   const [verifiedEmail, setVerifiedEmail] = useState('');
   const [verifiedOtp, setVerifiedOtp] = useState('');
 
-  const searchParams = useSearchParams();
   const router = useRouter();
 
   // OTP digit refs for auto-advance
@@ -108,6 +114,26 @@ export function OtpPasswordForm({ purpose, title, description }: OtpPasswordForm
     [otpForm]
   );
 
+  // Step 0 (password reset): email the user a 6-digit code
+  async function handleSendCode(e?: React.FormEvent) {
+    e?.preventDefault();
+    setError(null);
+    const valid = await otpForm.trigger('email');
+    if (!valid) return;
+    const email = otpForm.getValues('email').trim();
+    setRequestLoading(true);
+    try {
+      await requestPasswordReset(email);
+    } catch {
+      setRequestLoading(false);
+      setError('Could not send the code. Please try again.');
+      return;
+    }
+    setRequestLoading(false);
+    setCodeSentTo(email);
+    setStep('otp');
+  }
+
   // Step 1: Verify OTP (just store it, proceed to password step)
   async function onOtpSubmit(values: OtpValues) {
     setError(null);
@@ -166,7 +192,11 @@ export function OtpPasswordForm({ purpose, title, description }: OtpPasswordForm
 
       <div className="card p-6">
         <h2 className="text-lg font-semibold text-text-primary mb-1">{title}</h2>
-        <p className="text-sm text-text-secondary mb-6">{description}</p>
+        <p className="text-sm text-text-secondary mb-6">
+          {step === 'request'
+            ? "Enter your account email and we'll send you a 6-digit code."
+            : description}
+        </p>
 
         {error && (
           <div className="rounded-[var(--radius)] bg-danger/10 border border-danger/20 px-4 py-3 text-sm text-danger mb-4">
@@ -174,9 +204,66 @@ export function OtpPasswordForm({ purpose, title, description }: OtpPasswordForm
           </div>
         )}
 
+        {/* Step 0 (password reset): request a code by email */}
+        {step === 'request' && (
+          <form onSubmit={handleSendCode} className="space-y-4">
+            <div>
+              <label
+                htmlFor="request-email"
+                className="block text-sm font-medium text-text-secondary mb-1.5"
+              >
+                Email
+              </label>
+              <input
+                id="request-email"
+                type="email"
+                autoComplete="email"
+                placeholder="you@example.com"
+                autoFocus
+                {...otpForm.register('email')}
+              />
+              {otpForm.formState.errors.email && (
+                <p className="mt-1 text-xs text-danger">
+                  {otpForm.formState.errors.email.message}
+                </p>
+              )}
+            </div>
+
+            <button type="submit" disabled={requestLoading} className="btn btn-primary w-full">
+              {requestLoading ? (
+                <>
+                  <Loader2 size={16} className="animate-spin" />
+                  Sending code…
+                </>
+              ) : (
+                'Send code'
+              )}
+            </button>
+
+            <div className="text-center">
+              <button
+                type="button"
+                onClick={() => {
+                  setError(null);
+                  setStep('otp');
+                }}
+                className="text-sm text-accent hover:underline"
+              >
+                I already have a code
+              </button>
+            </div>
+          </form>
+        )}
+
         {/* Step 1: OTP entry */}
         {step === 'otp' && (
           <form onSubmit={otpForm.handleSubmit(onOtpSubmit)} className="space-y-4">
+            {codeSentTo && (
+              <div className="rounded-[var(--radius)] bg-accent/10 border border-accent/20 px-4 py-3 text-sm text-text-secondary">
+                If an account exists for <span className="font-medium text-text-primary">{codeSentTo}</span>,
+                a 6-digit code is on its way. It expires in 10 minutes. Check your spam folder too.
+              </div>
+            )}
             {/* Email */}
             <div>
               <label
