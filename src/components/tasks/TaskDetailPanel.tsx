@@ -188,28 +188,27 @@ export function TaskDetailPanel({
       setCurrentDesc(task.description || '');
       onUpdateTask?.(task.id, { title: task.title, description: task.description });
       console.error(result.error);
-    } else {
-      router.refresh();
     }
+    // No router.refresh(): editTask's revalidatePath already sends the fresh page.
   }
 
   async function handleReassign(newUserId: string) {
     onUpdateTask?.(task.id, { assigned_to: newUserId });
-    await reassignTask(task.id, newUserId);
+    const res = await reassignTask(task.id, newUserId);
     setShowReassign(false);
-    router.refresh();
+    // On success the action's revalidatePath already sends the fresh page;
+    // only re-sync manually if it failed, to undo the optimistic reassignment.
+    if (res?.error) router.refresh();
     onClose();
   }
 
   async function handleDelete() {
     await deleteTask(task.id);
-    router.refresh();
     onClose();
   }
 
   async function handleReset() {
     await resetTaskProgress(task.id);
-    router.refresh();
     onClose();
   }
 
@@ -252,7 +251,6 @@ export function TaskDetailPanel({
 
   async function handleDeleteSubtask(subtaskId: string) {
     await deleteTask(subtaskId);
-    router.refresh();
   }
 
   return (

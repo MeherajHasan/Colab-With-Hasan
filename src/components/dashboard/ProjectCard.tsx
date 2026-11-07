@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { Trash2 } from 'lucide-react';
 import { StatusBadge, VenueBadge, ProgressBar, CollaboratorBadge, ConfirmDialog } from '@/components/ui';
@@ -29,6 +29,13 @@ export function ProjectCard({ project, isOwner }: ProjectCardProps) {
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const router = useRouter();
+  const projectHref = `/projects/${project.id}`;
+
+  // Warm up the project page (its code + loading screen) so opening it feels instant.
+  // Data is still fetched fresh on click. Prefetching only runs in production builds.
+  useEffect(() => {
+    router.prefetch(projectHref);
+  }, [router, projectHref]);
 
   const taskCount = isOwner ? project.taskCount : project.myTaskCount;
   const completedCount = isOwner
@@ -51,7 +58,6 @@ export function ProjectCard({ project, isOwner }: ProjectCardProps) {
     await deleteProject(project.id);
     setShowDeleteConfirm(false);
     setIsDeleting(false);
-    router.refresh();
   }
 
   return (

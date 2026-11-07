@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import {
   ExternalLink,
   Plus,
@@ -88,9 +88,53 @@ export function ProjectDetailContent({
     setSelectedTask((prev) => (prev && prev.id === taskId ? { ...prev, ...updates } : prev));
   };
 
-  // Real-time synchronization via Supabase channel
+  // Latest displayed task list, readable from the realtime callback without re-subscribing
+  const taskListRef = useRef<Task[]>(taskList);
+  useEffect(() => {
+    taskListRef.current = taskList;
+  }, [taskList]);
+
+  // Real-time synchronization via Supabase channel.
+  // Changes are collected for a short moment and the page refreshes once, and only if
+  // the database differs from what is already on screen. This avoids re-loading the
+  // whole page for our own edits (already shown) and for every row of a reorder,
+  // while collaborators' changes still appear live.
   useEffect(() => {
     const supabase = createClient();
+    type RowChange = { eventType: string; newRow: Partial<Task> | null; oldId: string | null };
+    let pending: RowChange[] = [];
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const sameAsDisplayed = (c: RowChange) => {
+      const list = taskListRef.current;
+      if (c.eventType === 'DELETE') {
+        return !!c.oldId && !list.some((t) => t.id === c.oldId);
+      }
+      const row = c.newRow;
+      if (!row || !row.id) return false;
+      const shown = list.find((t) => t.id === row.id);
+      if (!shown) return false;
+      return (
+        shown.status === row.status &&
+        shown.order_index === row.order_index &&
+        (shown.assigned_to ?? null) === (row.assigned_to ?? null) &&
+        shown.title === row.title &&
+        (shown.description ?? '') === (row.description ?? '') &&
+        shown.is_sequential === row.is_sequential &&
+        (shown.parent_task_id ?? null) === (row.parent_task_id ?? null) &&
+        (shown.completed_by ?? null) === (row.completed_by ?? null)
+      );
+    };
+
+    const flush = () => {
+      timer = null;
+      const changes = pending;
+      pending = [];
+      if (changes.some((c) => !sameAsDisplayed(c))) {
+        router.refresh();
+      }
+    };
+
     const channel = supabase
       .channel(`project-sync-${project.id}`)
       .on(
@@ -101,13 +145,20 @@ export function ProjectDetailContent({
           table: 'tasks',
           filter: `project_id=eq.${project.id}`,
         },
-        () => {
-          router.refresh();
+        (payload) => {
+          pending.push({
+            eventType: payload.eventType,
+            newRow: (payload.new as Partial<Task>) || null,
+            oldId: ((payload.old as Partial<Task>)?.id as string) || null,
+          });
+          if (timer) clearTimeout(timer);
+          timer = setTimeout(flush, 600);
         }
       )
       .subscribe();
 
     return () => {
+      if (timer) clearTimeout(timer);
       supabase.removeChannel(channel);
     };
   }, [project.id, router]);
@@ -165,9 +216,8 @@ export function ProjectDetailContent({
     if (res.error) {
       console.error('Failed to toggle sequential:', res.error);
       setTaskList(previousTaskList);
-    } else {
-      router.refresh();
     }
+    // No router.refresh() on success: the action's revalidatePath already sends the fresh page.
   };
 
   const handleReorderTasks = async ({
@@ -278,9 +328,8 @@ export function ProjectDetailContent({
     if (res.error) {
       console.error('Failed to reorder tasks:', res.error);
       setTaskList(previousTaskList);
-    } else {
-      router.refresh();
     }
+    // No router.refresh() on success: the action's revalidatePath already sends the fresh page.
   };
 
   const isOwner = currentUser.is_owner;
@@ -332,19 +381,16 @@ export function ProjectDetailContent({
   async function handleArchive() {
     await archiveProject(project.id);
     router.push('/dashboard');
-    router.refresh();
   }
 
   async function handleDelete() {
     await deleteProject(project.id);
     router.push('/dashboard');
-    router.refresh();
   }
 
   async function handleRemoveMember(member: Profile) {
     await removeCollaborator(project.id, member.id);
     setRemovingMember(null);
-    router.refresh();
   }
 
   return (

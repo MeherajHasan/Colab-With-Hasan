@@ -7,7 +7,6 @@ import { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, Loader2 } from 'lucide-react';
 import { editProject } from '@/app/actions/projects';
-import { useRouter } from 'next/navigation';
 import { RichTextarea } from '@/components/ui';
 import type { Project } from '@/lib/types';
 
@@ -45,7 +44,6 @@ interface EditProjectModalProps {
 
 export function EditProjectModal({ project, onClose }: EditProjectModalProps) {
   const [error, setError] = useState<string | null>(null);
-  const router = useRouter();
 
   const initialJournalTier = (project.journal_tier as 'Q1' | 'Q2' | 'Q3' | 'Q4') || 
     (['Q1', 'Q2', 'Q3', 'Q4'].includes(project.published_venue_name || '') ? (project.published_venue_name as 'Q1' | 'Q2' | 'Q3' | 'Q4') : '');
@@ -98,7 +96,6 @@ export function EditProjectModal({ project, onClose }: EditProjectModalProps) {
     }
 
     onClose();
-    router.refresh();
   }
 
   return (

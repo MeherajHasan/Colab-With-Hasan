@@ -5,7 +5,6 @@ import { UserPlus, Shield, ShieldOff, KeyRound, Loader2, Trash2, Copy, Check, X 
 import { CollaboratorBadge, ConfirmDialog } from '@/components/ui';
 import { AddUserModal } from '@/components/modals/AddUserModal';
 import { deactivateUser, reactivateUser, forcePasswordReset, deleteUser } from '@/app/actions/auth';
-import { useRouter } from 'next/navigation';
 import type { Profile } from '@/lib/types';
 
 interface UserWithProjects extends Profile {
@@ -30,7 +29,6 @@ export function AdminUsersContent({ users, currentUser }: AdminUsersContentProps
   const [copiedResetOtp, setCopiedResetOtp] = useState(false);
   const [showDeactivateConfirm, setShowDeactivateConfirm] = useState<UserWithProjects | null>(null);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState<UserWithProjects | null>(null);
-  const router = useRouter();
 
   useEffect(() => {
     setUserList(users);
@@ -55,8 +53,6 @@ export function AdminUsersContent({ users, currentUser }: AdminUsersContentProps
         prev.map((u) => (u.id === user.id ? { ...u, is_active: true } : u))
       );
       setActionError(res.error);
-    } else {
-      router.refresh();
     }
   }
 
@@ -75,8 +71,6 @@ export function AdminUsersContent({ users, currentUser }: AdminUsersContentProps
       // Rollback on error
       setUserList((prev) => [...prev, user]);
       setActionError(res.error);
-    } else {
-      router.refresh();
     }
   }
 
@@ -93,7 +87,6 @@ export function AdminUsersContent({ users, currentUser }: AdminUsersContentProps
       prev.map((u) => (u.id === userId ? { ...u, is_active: true } : u))
     );
     setReactivating(null);
-    router.refresh();
   }
 
   async function handleForceReset(userId: string) {

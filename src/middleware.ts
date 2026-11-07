@@ -46,16 +46,26 @@ export async function middleware(request: NextRequest) {
     return redirectResponse;
   };
 
-  // Refresh the session
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
   const { pathname, searchParams } = request.nextUrl;
 
   // Public routes — no auth required
   const publicRoutes = ['/login', '/set-password', '/reset-password'];
   const isPublicRoute = publicRoutes.some((route) => pathname.startsWith(route));
+
+  // Refresh the session and verify the login.
+  // - Login pages and "/" (rarely visited): full server check with getUser(), so a deleted,
+  //   deactivated or signed-out user is NOT bounced back to /dashboard (avoids a redirect loop).
+  // - All other pages: getClaims() verifies the JWT locally with the project's public signing
+  //   key (no network round trip to Supabase Auth). The pages themselves still call getUser()
+  //   for the full check and send revoked users to /login.
+  let user: unknown = null;
+  if (isPublicRoute || pathname === '/') {
+    const { data } = await supabase.auth.getUser();
+    user = data.user;
+  } else {
+    const { data: claimsData } = await supabase.auth.getClaims();
+    user = claimsData?.claims ?? null;
+  }
 
   // If error or deactivated parameter is present on login, do not redirect to dashboard
   const hasErrorParam = searchParams.has('error') || searchParams.has('deactivated');

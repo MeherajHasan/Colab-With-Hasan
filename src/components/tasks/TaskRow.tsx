@@ -1,7 +1,6 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { useRouter } from 'next/navigation';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Check,
@@ -63,7 +62,6 @@ export function TaskRow({
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [toggling, setToggling] = useState(false);
-  const router = useRouter();
 
   useEffect(() => {
     setOptimisticStatus(task.status);
@@ -126,9 +124,8 @@ export function TaskRow({
       setOptimisticStatus(task.status);
       onToggleTask?.(task.id, task.status);
       console.error(result.error);
-    } else {
-      router.refresh();
     }
+    // No router.refresh(): toggleTaskStatus's revalidatePath already sends the fresh page.
 
     setToggling(false);
   }
@@ -386,7 +383,6 @@ export function TaskRow({
           await deleteTask(task.id);
           setShowDeleteConfirm(false);
           setIsDeleting(false);
-          router.refresh();
         }}
         title={`Delete ${isSubtask ? 'subtask' : 'task'} "${task.title}"?`}
         description={

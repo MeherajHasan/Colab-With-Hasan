@@ -5,7 +5,6 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { X, Loader2, UserPlus } from 'lucide-react';
 import { addCollaborator } from '@/app/actions/projects';
 import { CollaboratorBadge } from '@/components/ui';
-import { useRouter } from 'next/navigation';
 import type { Profile } from '@/lib/types';
 
 interface AddCollaboratorModalProps {
@@ -23,7 +22,6 @@ export function AddCollaboratorModal({
 }: AddCollaboratorModalProps) {
   const [adding, setAdding] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const router = useRouter();
 
   const currentMemberIds = currentMembers.map((m) => m.id);
   const availableUsers = allUsers.filter(
@@ -42,7 +40,6 @@ export function AddCollaboratorModal({
     }
 
     setAdding(null);
-    router.refresh();
     onClose();
   }
 

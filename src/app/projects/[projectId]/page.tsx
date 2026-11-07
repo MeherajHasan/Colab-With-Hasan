@@ -134,6 +134,7 @@ export default async function ProjectDetailPage({
     tasksRes,
     allProfilesRes,
     unreadCountRes,
+    commentCountsRes,
   ] = await Promise.all([
     admin.from('profiles').select('*').eq('id', user.id).single(),
     admin.from('projects').select('*').eq('id', projectId).single(),
@@ -156,6 +157,12 @@ export default async function ProjectDetailPage({
       .select('*', { count: 'exact', head: true })
       .eq('user_id', user.id)
       .is('read_at', null),
+    // Comments on this project's tasks (for per-task counts). Joined through tasks so it
+    // can run in this same batch instead of waiting for the task list first.
+    admin
+      .from('comments')
+      .select('task_id, tasks!inner(project_id)')
+      .eq('tasks.project_id', projectId),
   ]);
 
   const profile = profileRes.data;
@@ -186,12 +193,8 @@ export default async function ProjectDetailPage({
 
   const tasks = tasksRes.data || [];
 
-  // Fetch comment counts per task
-  const taskIds = tasks.map((t) => t.id);
-  const { data: commentCounts } = await admin
-    .from('comments')
-    .select('task_id')
-    .in('task_id', taskIds.length > 0 ? taskIds : ['00000000-0000-0000-0000-000000000000']);
+  // Comment counts per task (fetched in the parallel batch above)
+  const commentCounts = commentCountsRes.data;
 
   const commentCountMap: Record<string, number> = {};
   (commentCounts || []).forEach((c) => {

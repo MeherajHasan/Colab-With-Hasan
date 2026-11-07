@@ -93,7 +93,6 @@ export function CreateProjectModal({
     }
 
     onClose();
-    router.refresh();
     if (result.projectId) {
       router.push(`/projects/${result.projectId}`);
     }

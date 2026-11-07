@@ -3,6 +3,7 @@
 import { createClient } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { revalidatePath } from 'next/cache';
+import { after } from 'next/server';
 import { createInAppNotification } from '@/app/actions/notifications';
 
 // ---- Helpers ----
@@ -96,19 +97,28 @@ export async function createProject(data: {
       }));
 
       await admin.from('project_members').insert(memberRows);
+      const collaboratorIds = data.collaboratorIds;
 
-      // Send in-app notification to each added collaborator
-      for (const collabId of data.collaboratorIds) {
-        if (collabId !== user.id) {
-          await createInAppNotification({
-            userId: collabId,
-            type: 'project_added',
-            title: `Added to project: ${project.name}`,
-            message: `${profile.display_name} added you to "${project.name}".`,
-            projectId: project.id,
-          });
+      // Runs after the response is sent (next/server `after`) so the UI doesn't wait
+      // on notifications/emails. Same recipients and content as before.
+      after(async () => {
+        try {
+          // Send in-app notification to each added collaborator
+          for (const collabId of collaboratorIds) {
+            if (collabId !== user.id) {
+              await createInAppNotification({
+                userId: collabId,
+                type: 'project_added',
+                title: `Added to project: ${project.name}`,
+                message: `${profile.display_name} added you to "${project.name}".`,
+                projectId: project.id,
+              });
+            }
+          }
+        } catch (err) {
+          console.error('Post-response createProject notification error:', err);
         }
-      }
+      });
     }
 
     revalidatePath('/dashboard');
@@ -178,31 +188,39 @@ export async function editProject(
 
     if (error) return { error: error.message };
 
-    // Notify all collaborators of this project
-    try {
-      const { data: members } = await admin
-        .from('project_members')
-        .select('user_id')
-        .eq('project_id', projectId);
+    // Runs after the response is sent (next/server `after`) so the UI doesn't wait
+    // on notifications/emails. Same recipients and content as before.
+    after(async () => {
+      try {
+        // Notify all collaborators of this project
+        try {
+          const { data: members } = await admin
+            .from('project_members')
+            .select('user_id')
+            .eq('project_id', projectId);
 
-      const projectName = data.name || (await admin.from('projects').select('name').eq('id', projectId).single()).data?.name || 'Project';
+          const projectName = data.name || (await admin.from('projects').select('name').eq('id', projectId).single()).data?.name || 'Project';
 
-      if (members) {
-        for (const member of members) {
-          if (member.user_id !== profile.id) {
-            await createInAppNotification({
-              userId: member.user_id,
-              type: 'project_updated',
-              title: `Project updated: ${projectName}`,
-              message: `${profile.display_name} updated the project details.`,
-              projectId,
-            });
+          if (members) {
+            for (const member of members) {
+              if (member.user_id !== profile.id) {
+                await createInAppNotification({
+                  userId: member.user_id,
+                  type: 'project_updated',
+                  title: `Project updated: ${projectName}`,
+                  message: `${profile.display_name} updated the project details.`,
+                  projectId,
+                });
+              }
+            }
           }
+        } catch (notifErr) {
+          console.error('Failed to notify project collaborators:', notifErr);
         }
+      } catch (err) {
+        console.error('Post-response editProject notification error:', err);
       }
-    } catch (notifErr) {
-      console.error('Failed to notify project collaborators:', notifErr);
-    }
+    });
 
     revalidatePath(`/projects/${projectId}`);
     revalidatePath('/dashboard');
@@ -229,26 +247,34 @@ export async function addCollaborator(projectId: string, userId: string) {
       return { error: error.message };
     }
 
-    // Send in-app notification to the added member
-    try {
-      const { data: proj } = await admin
-        .from('projects')
-        .select('name')
-        .eq('id', projectId)
-        .single();
+    // Runs after the response is sent (next/server `after`) so the UI doesn't wait
+    // on notifications/emails. Same recipients and content as before.
+    after(async () => {
+      try {
+        // Send in-app notification to the added member
+        try {
+          const { data: proj } = await admin
+            .from('projects')
+            .select('name')
+            .eq('id', projectId)
+            .single();
 
-      if (userId !== profile.id) {
-        await createInAppNotification({
-          userId,
-          type: 'project_added',
-          title: `Added to project: ${proj?.name || 'Project'}`,
-          message: `${profile.display_name} added you to "${proj?.name || 'the project'}".`,
-          projectId,
-        });
+          if (userId !== profile.id) {
+            await createInAppNotification({
+              userId,
+              type: 'project_added',
+              title: `Added to project: ${proj?.name || 'Project'}`,
+              message: `${profile.display_name} added you to "${proj?.name || 'the project'}".`,
+              projectId,
+            });
+          }
+        } catch (notifErr) {
+          console.error('Failed to notify added collaborator:', notifErr);
+        }
+      } catch (err) {
+        console.error('Post-response addCollaborator notification error:', err);
       }
-    } catch (notifErr) {
-      console.error('Failed to notify added collaborator:', notifErr);
-    }
+    });
 
     revalidatePath(`/projects/${projectId}`);
     revalidatePath('/dashboard');

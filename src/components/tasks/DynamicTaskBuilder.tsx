@@ -8,7 +8,6 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { X, Loader2, Plus, Trash2, ChevronDown, ChevronRight, AlertTriangle } from 'lucide-react';
 import { RichTextarea, CollaboratorBadge } from '@/components/ui';
 import { createTaskBatch } from '@/app/actions/tasks';
-import { useRouter } from 'next/navigation';
 import type { Profile } from '@/lib/types';
 
 const subtaskSchema = z.object({
@@ -47,7 +46,6 @@ export function DynamicTaskBuilder({
 }: DynamicTaskBuilderProps) {
   const [error, setError] = useState<string | null>(null);
   const [expandedSubtasks, setExpandedSubtasks] = useState<Record<number, boolean>>({});
-  const router = useRouter();
 
   const isOwner = currentUser.is_owner;
   const initialAssignee = isOwner ? defaultAssigneeId || '' : currentUser.id;
@@ -96,7 +94,6 @@ export function DynamicTaskBuilder({
     }
 
     onClose();
-    router.refresh();
   }
 
   // Assignable members = all project members + owner

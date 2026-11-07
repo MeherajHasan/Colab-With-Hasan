@@ -90,12 +90,27 @@ export default async function DashboardPage() {
 
   const admin = createAdminClient();
 
+  // These queries don't depend on each other, so they run together instead of one
+  // after another. Owned projects are only used for owners; memberships only for
+  // collaborators (an owner simply gets an empty memberships list and vice versa).
+  const [profileRes, ownedProjectsRes, membershipsRes, unreadCountRes] = await Promise.all([
+    admin.from('profiles').select('*').eq('id', user.id).maybeSingle(),
+    admin
+      .from('projects')
+      .select('*')
+      .eq('owner_id', user.id)
+      .is('archived_at', null)
+      .order('created_at', { ascending: false }),
+    admin.from('project_members').select('project_id').eq('user_id', user.id),
+    admin
+      .from('notifications')
+      .select('*', { count: 'exact', head: true })
+      .eq('user_id', user.id)
+      .is('read_at', null),
+  ]);
+
   // Fetch the user's profile
-  let { data: profile } = await admin
-    .from('profiles')
-    .select('*')
-    .eq('id', user.id)
-    .maybeSingle();
+  let profile = profileRes.data;
 
   // If profile is missing, auto-create it with service role to guarantee access
   if (!profile) {
@@ -122,21 +137,10 @@ export default async function DashboardPage() {
   let projects;
   if (profile.is_owner) {
     // Owner sees all their projects
-    const { data } = await admin
-      .from('projects')
-      .select('*')
-      .eq('owner_id', user.id)
-      .is('archived_at', null)
-      .order('created_at', { ascending: false });
-    projects = data || [];
+    projects = ownedProjectsRes.data || [];
   } else {
     // Collaborator sees only projects they're a member of
-    const { data: memberships } = await admin
-      .from('project_members')
-      .select('project_id')
-      .eq('user_id', user.id);
-
-    const projectIds = memberships?.map((m) => m.project_id) || [];
+    const projectIds = membershipsRes.data?.map((m) => m.project_id) || [];
 
     if (projectIds.length > 0) {
       const { data } = await admin
@@ -151,11 +155,11 @@ export default async function DashboardPage() {
     }
   }
 
-  // Fetch members, tasks, unread count, and collaborators in parallel
+  // Fetch members, tasks, and collaborators in parallel
   const projectIds = projects.map((p) => p.id);
   const targetIds = projectIds.length > 0 ? projectIds : ['00000000-0000-0000-0000-000000000000'];
 
-  const [allMembersRes, allTasksRes, unreadCountRes, allProfilesRes] = await Promise.all([
+  const [allMembersRes, allTasksRes, allProfilesRes] = await Promise.all([
     admin
       .from('project_members')
       .select('project_id, user_id, profiles(id, email, display_name, is_active, is_owner)')
@@ -165,11 +169,6 @@ export default async function DashboardPage() {
       .select('id, project_id, status, assigned_to')
       .in('project_id', targetIds)
       .is('parent_task_id', null),
-    admin
-      .from('notifications')
-      .select('*', { count: 'exact', head: true })
-      .eq('user_id', user.id)
-      .is('read_at', null),
     profile.is_owner
       ? admin.from('profiles').select('*').eq('is_owner', false).order('display_name')
       : Promise.resolve({ data: [] }),
