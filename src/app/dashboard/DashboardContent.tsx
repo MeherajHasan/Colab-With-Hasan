@@ -125,14 +125,41 @@ export function DashboardContent({
       .channel(`dashboard-members-${profile.id}`)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'project_members' }, scheduleRefresh);
 
+    // Every change that affects this user's dashboard (added to / removed from a project,
+    // a task assigned to them, ...) also creates a notification for them. Notifications are
+    // reliably delivered to each user (only their own rows pass RLS), so refreshing on them
+    // keeps a collaborator's dashboard live even if a membership event doesn't arrive.
+    const myNotificationsChannel = supabase
+      .channel(`dashboard-notifications-${profile.id}`)
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'notifications' }, (payload) => {
+        const row = payload.new as { user_id?: string } | null;
+        if (row?.user_id === profile.id) scheduleRefresh();
+      });
+
     const channels = [
       tasksChannel.subscribe(),
       projectsChannel.subscribe(),
       membersChannel.subscribe(),
+      myNotificationsChannel.subscribe(),
     ];
+
+    // Catch up on anything missed while the tab was in the background (browsers may
+    // pause or drop the live connection for hidden tabs).
+    let hiddenAt = 0;
+    const onVisible = () => {
+      if (document.visibilityState === 'hidden') {
+        hiddenAt = Date.now();
+      } else if (hiddenAt && Date.now() - hiddenAt > 10_000) {
+        // Only after being away a while, not on every quick tab switch
+        hiddenAt = 0;
+        scheduleRefresh();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
 
     return () => {
       if (timer) clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisible);
       channels.forEach((channel) => supabase.removeChannel(channel));
     };
   }, [profile.id, projectIdsKey, router]);

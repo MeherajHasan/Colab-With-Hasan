@@ -293,14 +293,18 @@ export async function addCollaborator(projectId: string, userId: string) {
 
 export async function removeCollaborator(projectId: string, userId: string) {
   try {
-    const { admin } = await requireOwner();
+    const { profile, admin } = await requireOwner();
 
     // Remove membership
-    await admin
+    const { error: removeError } = await admin
       .from('project_members')
       .delete()
       .eq('project_id', projectId)
       .eq('user_id', userId);
+
+    if (removeError) {
+      return { error: removeError.message };
+    }
 
     // Unassign their tasks (FR9a)
     await admin
@@ -308,6 +312,31 @@ export async function removeCollaborator(projectId: string, userId: string) {
       .update({ assigned_to: null })
       .eq('project_id', projectId)
       .eq('assigned_to', userId);
+
+    // Let the removed member know (in-app only). This also refreshes their open
+    // dashboard live, so the project disappears without a reload.
+    after(async () => {
+      try {
+        if (userId === profile.id) return;
+        const { data: proj } = await admin
+          .from('projects')
+          .select('name')
+          .eq('id', projectId)
+          .single();
+
+        await createInAppNotification({
+          userId,
+          type: 'project_updated',
+          title: `Removed from project: ${proj?.name || 'Project'}`,
+          message: `${profile.display_name || 'The admin'} removed you from "${proj?.name || 'the project'}".`,
+          // No project link: they can't open it any more
+          projectId: null,
+          email: false,
+        });
+      } catch (err) {
+        console.error('Post-response removeCollaborator notification error:', err);
+      }
+    });
 
     revalidatePath(`/projects/${projectId}`);
     revalidatePath('/dashboard');
