@@ -9,6 +9,8 @@ import {
   Trash2,
   Edit3,
   ChevronRight,
+  ListChecks,
+  History,
 } from 'lucide-react';
 import {
   StatusBadge,
@@ -23,6 +25,7 @@ import { DynamicTaskBuilder } from '@/components/tasks/DynamicTaskBuilder';
 import { TaskDetailPanel } from '@/components/tasks/TaskDetailPanel';
 import { EditProjectModal } from '@/components/modals/EditProjectModal';
 import { AddCollaboratorModal } from '@/components/modals/AddCollaboratorModal';
+import { ActivityFeed } from '@/components/projects/ActivityFeed';
 import {
   archiveProject,
   deleteProject,
@@ -60,6 +63,8 @@ export function ProjectDetailContent({
   const [showArchiveConfirm, setShowArchiveConfirm] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [removingMember, setRemovingMember] = useState<Profile | null>(null);
+  // Tasks list or the project's activity history
+  const [view, setView] = useState<'tasks' | 'activity'>('tasks');
   const router = useRouter();
   const searchParams = useSearchParams();
 
@@ -126,7 +131,8 @@ export function ProjectDetailContent({
         (shown.description ?? '') === (row.description ?? '') &&
         shown.is_sequential === row.is_sequential &&
         (shown.parent_task_id ?? null) === (row.parent_task_id ?? null) &&
-        (shown.completed_by ?? null) === (row.completed_by ?? null)
+        (shown.completed_by ?? null) === (row.completed_by ?? null) &&
+        (shown.due_date ?? null) === (row.due_date ?? null)
       );
     };
 
@@ -656,9 +662,38 @@ export function ProjectDetailContent({
         </div>
       </div>
 
-      {/* Tasks section */}
-      <div className="flex items-center justify-between mb-4">
-        <h2 className="section-label !mb-0">Tasks</h2>
+      {/* Tasks section (with an Activity tab) */}
+      <div className="flex items-center justify-between gap-3 mb-4">
+        <div
+          role="tablist"
+          aria-label="Project sections"
+          className="inline-flex items-center gap-0.5 rounded-[var(--radius)] border border-border bg-bg-secondary p-0.5"
+        >
+          {(
+            [
+              { id: 'tasks', label: 'Tasks', icon: ListChecks },
+              { id: 'activity', label: 'Activity', icon: History },
+            ] as const
+          ).map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              id={`project-tab-${id}`}
+              aria-selected={view === id}
+              aria-controls={`project-panel-${id}`}
+              onClick={() => setView(id)}
+              className={`inline-flex items-center gap-1.5 rounded-[calc(var(--radius)-2px)] px-3 py-1.5 text-sm font-medium transition-colors ${
+                view === id
+                  ? 'bg-bg-elevated text-text-primary shadow-sm'
+                  : 'text-text-muted hover:text-text-primary'
+              }`}
+            >
+              <Icon size={14} />
+              {label}
+            </button>
+          ))}
+        </div>
         {isProjectMember && (
           <button
             className="btn btn-primary btn-sm"
@@ -673,7 +708,18 @@ export function ProjectDetailContent({
         )}
       </div>
 
-      {topLevelTasks.length > 0 ? (
+      {view === 'activity' ? (
+        <div role="tabpanel" id="project-panel-activity" aria-labelledby="project-tab-activity">
+          <ActivityFeed
+            projectId={project.id}
+            canOpenTask={(taskId) => taskList.some((t) => t.id === taskId)}
+            onOpenTask={(taskId) => {
+              const target = taskList.find((t) => t.id === taskId);
+              if (target) setSelectedTask(target);
+            }}
+          />
+        </div>
+      ) : topLevelTasks.length > 0 ? (
         <TaskList
           tasksByAssignee={tasksByAssignee}
           subtaskMap={subtaskMap}

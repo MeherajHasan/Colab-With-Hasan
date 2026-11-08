@@ -5,6 +5,7 @@ import { createClient } from '@/lib/supabase/server';
 import { sendEmail, otpEmailHtml, taskAssignmentEmailHtml } from '@/lib/email';
 import { revalidatePath } from 'next/cache';
 import crypto from 'crypto';
+import { removeAvatarFiles } from '@/lib/attachment-files';
 import {
   check,
   idSchema,
@@ -456,8 +457,9 @@ export async function deleteUser(userId: string) {
     // 5. Delete OTP codes
     await admin.from('otp_codes').delete().eq('user_id', userId);
 
-    // 6. Delete profile row
+    // 6. Delete profile row (and their profile pictures in Storage)
     await admin.from('profiles').delete().eq('id', userId);
+    await removeAvatarFiles(admin, userId);
 
     // 7. Delete from Supabase Auth
     const { error: authError } = await admin.auth.admin.deleteUser(userId);

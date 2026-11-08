@@ -29,6 +29,8 @@ import {
   editComment,
   deleteComment,
 } from '@/app/actions/tasks';
+import { TaskAttachments } from '@/components/tasks/TaskAttachments';
+import { DueDateEditor } from '@/components/tasks/DueDateEditor';
 import { createClient } from '@/lib/supabase/client';
 import { isSupabaseConfigured } from '@/lib/supabase/config';
 import { useRouter } from 'next/navigation';
@@ -437,6 +439,19 @@ export function TaskDetailPanel({
               </div>
             </div>
 
+            {/* Due date */}
+            <div>
+              <span className="section-label">Due date</span>
+              <DueDateEditor
+                key={`due-${task.id}`}
+                taskId={task.id}
+                dueDate={task.due_date ?? null}
+                completed={task.status === 'completed'}
+                canEdit={canEdit}
+                onChange={(d) => onUpdateTask?.(task.id, { due_date: d })}
+              />
+            </div>
+
             {/* Sequential workflow setting */}
             <div className="p-3.5 rounded-[var(--radius)] bg-bg-primary border border-border/60 flex items-center justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
@@ -578,6 +593,16 @@ export function TaskDetailPanel({
                 </div>
               </div>
             )}
+
+            {/* Attachments */}
+            <TaskAttachments
+              key={task.id}
+              taskId={task.id}
+              projectId={projectId}
+              currentUserId={currentUser.id}
+              isOwner={isOwner}
+              canUpload={canComment}
+            />
 
             {/* Comments */}
             <div>

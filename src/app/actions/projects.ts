@@ -5,6 +5,8 @@ import { createAdminClient } from '@/lib/supabase/admin';
 import { revalidatePath } from 'next/cache';
 import { after } from 'next/server';
 import { createInAppNotification } from '@/lib/notify';
+import { collectAttachmentPaths, removeAttachmentFiles } from '@/lib/attachment-files';
+import { logActivity, quoteTitle } from '@/lib/activity';
 import { check, idSchema, createProjectSchema, editProjectSchema } from '@/lib/validation';
 
 // ---- Helpers ----
@@ -29,6 +31,20 @@ async function requireOwner() {
   }
 
   return { user, profile, supabase, admin };
+}
+
+/** Display names for the given profile ids, in the same order (for activity summaries). */
+async function displayNames(admin: ReturnType<typeof createAdminClient>, ids: string[]) {
+  if (ids.length === 0) return [];
+  const { data } = await admin.from('profiles').select('id, display_name').in('id', ids);
+  const byId = new Map((data || []).map((p) => [p.id as string, (p.display_name as string) || 'someone']));
+  return ids.map((id) => byId.get(id) || 'someone');
+}
+
+function listNames(names: string[]) {
+  if (names.length <= 1) return names[0] || '';
+  if (names.length <= 3) return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+  return `${names.slice(0, 2).join(', ')} and ${names.length - 2} others`;
 }
 
 // ---- Project Actions ----
@@ -94,6 +110,15 @@ export async function createProject(data: {
 
     if (error) return { error: error.message };
 
+    after(() =>
+      logActivity({
+        projectId: project.id,
+        actorId: user.id,
+        action: 'project_created',
+        summary: `created the project ${quoteTitle(project.name)}`,
+      })
+    );
+
     // Add collaborators if any
     if (data.collaboratorIds && data.collaboratorIds.length > 0) {
       const memberRows = data.collaboratorIds.map((userId) => ({
@@ -101,8 +126,24 @@ export async function createProject(data: {
         user_id: userId,
       }));
 
-      await admin.from('project_members').insert(memberRows);
+      const { error: membersError } = await admin.from('project_members').insert(memberRows);
       const collaboratorIds = data.collaboratorIds;
+
+      if (!membersError) {
+        after(async () => {
+          const names = await displayNames(
+            admin,
+            collaboratorIds.filter((id) => id !== user.id)
+          );
+          if (names.length === 0) return;
+          await logActivity({
+            projectId: project.id,
+            actorId: user.id,
+            action: 'member_added',
+            summary: `added ${listNames(names)}`,
+          });
+        });
+      }
 
       // Runs after the response is sent (next/server `after`) so the UI doesn't wait
       // on notifications/emails. Same recipients and content as before.
@@ -137,6 +178,33 @@ export async function createProject(data: {
   }
 }
 
+/** Short phrases for the activity feed, e.g. 'changed status to "Submitted"'. */
+function describeProjectChanges(previous: Record<string, unknown>, next: Record<string, unknown>) {
+  const changed = (key: string) =>
+    key in next && (next[key] ?? null) !== (previous[key] ?? null);
+  const str = (key: string) => {
+    const v = next[key];
+    return typeof v === 'string' ? v : v == null ? '' : String(v);
+  };
+  const changes: string[] = [];
+  if (changed('name')) changes.push(`renamed the project to ${quoteTitle(str('name'))}`);
+  if (changed('status')) changes.push(`changed status to ${quoteTitle(str('status'))}`);
+  if (changed('target_venue')) changes.push(`changed the target venue to ${quoteTitle(str('target_venue'))}`);
+  if (changed('journal_tier'))
+    changes.push(str('journal_tier') ? `set the journal tier to ${str('journal_tier')}` : 'removed the journal tier');
+  if (changed('published_venue_name'))
+    changes.push(
+      str('published_venue_name')
+        ? `set the venue name to ${quoteTitle(str('published_venue_name'))}`
+        : 'removed the venue name'
+    );
+  if (changed('description')) changes.push('updated the description');
+  if (changed('overleaf_link')) changes.push('updated the paper link');
+  if (changed('publication_link'))
+    changes.push(str('publication_link') ? 'updated the publication link' : 'removed the publication link');
+  return changes;
+}
+
 export async function editProject(
   projectId: string,
   data: {
@@ -156,7 +224,12 @@ export async function editProject(
   data = input.data;
 
   try {
-    const { profile, admin } = await requireOwner();
+    // Previous values (fetched alongside the permission check) to describe what changed
+    const [{ profile, admin }, previousRes] = await Promise.all([
+      requireOwner(),
+      createAdminClient().from('projects').select('*').eq('id', projectId).maybeSingle(),
+    ]);
+    const previous = previousRes.data as Record<string, unknown> | null;
 
     const updateData: Record<string, any> = {};
     if (data.name !== undefined) updateData.name = data.name;
@@ -200,6 +273,24 @@ export async function editProject(
     }
 
     if (error) return { error: error.message };
+
+    // Activity entry describing what changed (skipped when nothing did)
+    if (previous) {
+      const changes = describeProjectChanges(previous, updateData);
+      if (changes.length > 0) {
+        after(() =>
+          logActivity({
+            projectId,
+            actorId: profile.id,
+            action: 'project_updated',
+            summary:
+              changes.length > 3
+                ? `${changes.slice(0, 3).join(', ')} and made other changes`
+                : changes.join(', '),
+          })
+        );
+      }
+    }
 
     // Runs after the response is sent (next/server `after`) so the UI doesn't wait
     // on notifications/emails. Same recipients and content as before.
@@ -265,6 +356,16 @@ export async function addCollaborator(projectId: string, userId: string) {
       return { error: error.message };
     }
 
+    after(async () => {
+      const [name] = await displayNames(admin, [userId]);
+      await logActivity({
+        projectId,
+        actorId: profile.id,
+        action: 'member_added',
+        summary: `added ${name}`,
+      });
+    });
+
     // Runs after the response is sent (next/server `after`) so the UI doesn't wait
     // on notifications/emails. Same recipients and content as before.
     after(async () => {
@@ -327,6 +428,16 @@ export async function removeCollaborator(projectId: string, userId: string) {
       .eq('project_id', projectId)
       .eq('assigned_to', userId);
 
+    after(async () => {
+      const [name] = await displayNames(admin, [userId]);
+      await logActivity({
+        projectId,
+        actorId: profile.id,
+        action: 'member_removed',
+        summary: `removed ${name}`,
+      });
+    });
+
     // Let the removed member know (in-app only). This also refreshes their open
     // dashboard live, so the project disappears without a reload.
     after(async () => {
@@ -365,12 +476,23 @@ export async function archiveProject(projectId: string) {
   if (check(idSchema, projectId).error) return { error: 'Invalid id.' };
 
   try {
-    const { admin } = await requireOwner();
+    const { profile, admin } = await requireOwner();
 
-    await admin
+    const { error: archiveError } = await admin
       .from('projects')
       .update({ archived_at: new Date().toISOString() })
       .eq('id', projectId);
+
+    if (!archiveError) {
+      after(() =>
+        logActivity({
+          projectId,
+          actorId: profile.id,
+          action: 'project_archived',
+          summary: 'archived the project',
+        })
+      );
+    }
 
     revalidatePath('/dashboard');
     return { success: true };
@@ -384,12 +506,23 @@ export async function unarchiveProject(projectId: string) {
   if (check(idSchema, projectId).error) return { error: 'Invalid id.' };
 
   try {
-    const { admin } = await requireOwner();
+    const { profile, admin } = await requireOwner();
 
-    await admin
+    const { error: unarchiveError } = await admin
       .from('projects')
       .update({ archived_at: null })
       .eq('id', projectId);
+
+    if (!unarchiveError) {
+      after(() =>
+        logActivity({
+          projectId,
+          actorId: profile.id,
+          action: 'project_unarchived',
+          summary: 'restored the project from the archive',
+        })
+      );
+    }
 
     revalidatePath('/dashboard');
     return { success: true };
@@ -405,9 +538,16 @@ export async function deleteProject(projectId: string) {
   try {
     const { admin } = await requireOwner();
 
+    // Attachment files of the whole project (removed from Storage after the delete)
+    const attachmentPaths = await collectAttachmentPaths(admin, { projectId });
+
     const { error } = await admin.from('projects').delete().eq('id', projectId);
 
     if (error) return { error: error.message };
+
+    if (attachmentPaths.length) {
+      after(() => removeAttachmentFiles(admin, attachmentPaths));
+    }
 
     revalidatePath('/dashboard');
     return { success: true };

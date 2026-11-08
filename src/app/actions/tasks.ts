@@ -6,6 +6,8 @@ import { revalidatePath } from 'next/cache';
 import { after } from 'next/server';
 import { sendEmail, taskAssignmentEmailHtml } from '@/lib/email';
 import { createInAppNotification } from '@/lib/notify';
+import { collectAttachmentPaths, removeAttachmentFiles } from '@/lib/attachment-files';
+import { logActivity, quoteTitle } from '@/lib/activity';
 import {
   check,
   idSchema,
@@ -45,11 +47,61 @@ async function requireOwner() {
   return result;
 }
 
+// ---- Activity helpers ----
+
+type ActivityInput = Parameters<typeof logActivity>[0];
+type AdminClient = ReturnType<typeof createAdminClient>;
+
+/** Writes an activity entry after the response is sent; `build` may return null to skip it. */
+function logLater(build: () => Promise<ActivityInput | ActivityInput[] | null> | ActivityInput) {
+  after(async () => {
+    try {
+      const result = await build();
+      const entries = Array.isArray(result) ? result : result ? [result] : [];
+      // One by one so the entries keep their order in the feed
+      for (const entry of entries) await logActivity(entry);
+    } catch (err) {
+      console.error('Activity log error:', err);
+    }
+  });
+}
+
+/** '"Title"' for a task, or 'subtask "Y" of "X"' for a subtask. */
+async function taskLabel(
+  admin: AdminClient,
+  task: { title: string | null; parent_task_id?: string | null }
+) {
+  if (!task.parent_task_id) return quoteTitle(task.title);
+  const { data: parent } = await admin
+    .from('tasks')
+    .select('title')
+    .eq('id', task.parent_task_id)
+    .maybeSingle();
+  return parent
+    ? `subtask ${quoteTitle(task.title)} of ${quoteTitle(parent.title)}`
+    : `subtask ${quoteTitle(task.title)}`;
+}
+
+async function displayName(admin: AdminClient, userId: string) {
+  const { data } = await admin.from('profiles').select('display_name').eq('id', userId).maybeSingle();
+  return data?.display_name || 'someone';
+}
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** 'YYYY-MM-DD' -> '12 Nov 2026' (no time zone shifts) */
+function formatDueDate(value: string) {
+  const [y, m, d] = value.split('-').map(Number);
+  return `${d} ${MONTHS[m - 1] ?? ''} ${y}`;
+}
+
 // ---- Task Actions ----
 
 interface TaskInput {
   title: string;
   description?: string;
+  /** 'YYYY-MM-DD' or null for no due date */
+  dueDate?: string | null;
   subtasks?: { title: string; description?: string }[];
 }
 
@@ -112,6 +164,7 @@ export async function createTaskBatch(data: {
   let nextOrderIndex = (existingTasks?.[0]?.order_index ?? -1) + 1;
 
   const createdTaskIds: string[] = [];
+  const createdTasks: { id: string; title: string }[] = [];
 
   for (const task of data.tasks) {
     // Insert parent task using admin client
@@ -125,12 +178,15 @@ export async function createTaskBatch(data: {
         description: task.description || null,
         is_sequential: data.isSequential,
         order_index: nextOrderIndex++,
+        // Only sent when set, so creating tasks still works before the due-date migration
+        ...(task.dueDate ? { due_date: task.dueDate } : {}),
       })
       .select()
       .single();
 
     if (parentError) return { error: parentError.message };
     createdTaskIds.push(parentTask.id);
+    createdTasks.push({ id: parentTask.id, title: parentTask.title });
 
     // Insert subtasks if any
     if (task.subtasks && task.subtasks.length > 0) {
@@ -152,6 +208,19 @@ export async function createTaskBatch(data: {
       if (subError) return { error: subError.message };
     }
   }
+
+  // One activity entry per created task
+  logLater(async () => {
+    const forSomeoneElse = data.assignedTo !== user.id;
+    const assigneeName = forSomeoneElse ? await displayName(admin, data.assignedTo) : '';
+    return createdTasks.map((t) => ({
+      projectId: data.projectId,
+      actorId: user.id,
+      action: 'task_created' as const,
+      taskId: t.id,
+      summary: `created ${quoteTitle(t.title)}${forSomeoneElse ? ` for ${assigneeName}` : ''}`,
+    }));
+  });
 
   // Runs after the response is sent (next/server `after`) so the UI doesn't wait
   // on notifications/emails. Same recipients and content as before.
@@ -295,6 +364,14 @@ export async function toggleTaskStatus(
     await query;
   }
 
+  logLater(async () => ({
+    projectId: task.project_id,
+    actorId: user.id,
+    action: newStatus === 'completed' ? 'task_completed' : 'task_reopened',
+    taskId: task.id,
+    summary: `${newStatus === 'completed' ? 'completed' : 'reopened'} ${await taskLabel(createAdminClient(), task)}`,
+  }));
+
   // Runs after the response is sent (next/server `after`) so the UI doesn't wait
   // on notifications/emails. Same recipients and content as before.
   after(async () => {
@@ -364,11 +441,11 @@ export async function toggleTaskStatus(
 }
 
 /**
- * Edit task title/description/sequential (Owner or Task Creator)
+ * Edit task title/description/sequential/due date (Owner or Task Creator)
  */
 export async function editTask(
   taskId: string,
-  data: { title?: string; description?: string; is_sequential?: boolean }
+  data: { title?: string; description?: string; is_sequential?: boolean; due_date?: string | null }
 ) {
   if (check(idSchema, taskId).error) return { error: 'Invalid id.' };
   const input = check(editTaskSchema, data);
@@ -377,9 +454,10 @@ export async function editTask(
 
   const { user, profile, admin } = await getCallerWithRole();
 
+  // '*' so this works whether or not the due-date columns exist yet
   const { data: task } = await admin
     .from('tasks')
-    .select('id, title, description, project_id, assigned_to, is_sequential, created_by')
+    .select('*')
     .eq('id', taskId)
     .single();
 
@@ -401,6 +479,14 @@ export async function editTask(
     updateData.is_sequential = data.is_sequential;
   }
 
+  // Due date: a new date also re-arms the "due tomorrow" reminder
+  const newDueDate = data.due_date === undefined ? undefined : data.due_date || null;
+  const dueDateChanged = newDueDate !== undefined && newDueDate !== (task.due_date ?? null);
+  if (dueDateChanged) {
+    updateData.due_date = newDueDate;
+    updateData.due_reminder_sent_at = null;
+  }
+
   // Update using admin client
   const { error: updateErr } = await admin
     .from('tasks')
@@ -414,6 +500,45 @@ export async function editTask(
       .from('tasks')
       .update({ is_sequential: data.is_sequential })
       .eq('parent_task_id', taskId);
+  }
+
+  // Activity: one entry for title/description/sequencing edits, one for the due date
+  const renamed = updateData.title !== undefined && updateData.title !== task.title;
+  const descriptionChanged =
+    updateData.description !== undefined && (updateData.description ?? '') !== (task.description ?? '');
+  const sequentialChanged =
+    updateData.is_sequential !== undefined && updateData.is_sequential !== task.is_sequential;
+  if (renamed || descriptionChanged || sequentialChanged || dueDateChanged) {
+    logLater(async () => {
+      const label = await taskLabel(admin, { ...task, title: renamed ? updateData.title : task.title });
+      const entries: ActivityInput[] = [];
+      const edits: string[] = [];
+      if (renamed) edits.push(`renamed ${quoteTitle(task.title)} to ${quoteTitle(updateData.title)}`);
+      if (descriptionChanged) edits.push(`edited the description of ${label}`);
+      if (sequentialChanged)
+        edits.push(`made ${label} ${updateData.is_sequential ? 'sequential' : 'flexible (non-sequential)'}`);
+      if (edits.length > 0) {
+        entries.push({
+          projectId: task.project_id,
+          actorId: user.id,
+          action: 'task_edited',
+          taskId,
+          summary: edits.join(', '),
+        });
+      }
+      if (dueDateChanged) {
+        entries.push({
+          projectId: task.project_id,
+          actorId: user.id,
+          action: 'task_due_date_changed',
+          taskId,
+          summary: newDueDate
+            ? `set the due date of ${label} to ${formatDueDate(newDueDate)}`
+            : `removed the due date of ${label}`,
+        });
+      }
+      return entries;
+    });
   }
 
   // Runs after the response is sent (next/server `after`) so the UI doesn't wait
@@ -696,6 +821,23 @@ export async function reassignTask(taskId: string, newAssigneeId: string) {
     .update({ assigned_to: newAssigneeId })
     .eq('parent_task_id', taskId);
 
+  if (oldAssignee !== newAssigneeId) {
+    logLater(async () => {
+      const admin = createAdminClient();
+      const [label, name] = await Promise.all([
+        taskLabel(admin, task),
+        displayName(admin, newAssigneeId),
+      ]);
+      return {
+        projectId: task.project_id,
+        actorId: profile.id,
+        action: 'task_reassigned',
+        taskId,
+        summary: `reassigned ${label} to ${name}`,
+      };
+    });
+  }
+
   // Runs after the response is sent (next/server `after`) so the UI doesn't wait
   // on notifications/emails. Same recipients and content as before.
   after(async () => {
@@ -757,7 +899,7 @@ export async function deleteTask(taskId: string) {
 
     const { data: task } = await admin
       .from('tasks')
-      .select('id, project_id, title, created_by')
+      .select('id, project_id, title, created_by, parent_task_id')
       .eq('id', taskId)
       .single();
 
@@ -770,12 +912,30 @@ export async function deleteTask(taskId: string) {
       return { error: 'Unauthorized: Only the project owner or the creator of this task can delete it.' };
     }
 
+    // Attachment files of the task and its subtasks (removed from Storage after the delete)
+    const { data: subtaskRows } = await admin.from('tasks').select('id').eq('parent_task_id', taskId);
+    const attachmentPaths = await collectAttachmentPaths(admin, {
+      taskIds: [taskId, ...(subtaskRows ?? []).map((r) => r.id as string)],
+    });
+
     // Delete subtasks first
     await admin.from('tasks').delete().eq('parent_task_id', taskId);
 
     const { error } = await admin.from('tasks').delete().eq('id', taskId);
 
     if (error) return { error: error.message };
+
+    if (attachmentPaths.length) {
+      after(() => removeAttachmentFiles(admin, attachmentPaths));
+    }
+
+    // No task_id: the task no longer exists
+    logLater(async () => ({
+      projectId: task.project_id,
+      actorId: user.id,
+      action: 'task_deleted',
+      summary: `deleted ${await taskLabel(admin, task)}`,
+    }));
 
     // Runs after the response is sent (next/server `after`) so the UI doesn't wait
     // on notifications/emails. Same recipients and content as before.
@@ -822,7 +982,7 @@ export async function resetTaskProgress(taskId: string) {
 
   const { data: task } = await admin
     .from('tasks')
-    .select('project_id, title, assigned_to')
+    .select('project_id, title, assigned_to, parent_task_id')
     .eq('id', taskId)
     .single();
 
@@ -849,6 +1009,14 @@ export async function resetTaskProgress(taskId: string) {
       completed_by: null,
     })
     .eq('parent_task_id', taskId);
+
+  logLater(async () => ({
+    projectId: task.project_id,
+    actorId: profile.id,
+    action: 'task_reset',
+    taskId,
+    summary: `reset the progress of ${await taskLabel(admin, task)}`,
+  }));
 
   // Runs after the response is sent (next/server `after`) so the UI doesn't wait
   // on notifications/emails. Same recipients and content as before.
@@ -899,7 +1067,7 @@ export async function addComment(
   // Check permission: only assignee or owner
   const { data: task } = await admin
     .from('tasks')
-    .select('assigned_to, project_id, title')
+    .select('assigned_to, project_id, title, parent_task_id')
     .eq('id', taskId)
     .single();
 
@@ -938,6 +1106,14 @@ export async function addComment(
   }
 
   if (error) return { error: error.message };
+
+  logLater(async () => ({
+    projectId: task.project_id,
+    actorId: user.id,
+    action: 'comment_added',
+    taskId,
+    summary: `${parentCommentId ? 'replied to a comment on' : 'commented on'} ${await taskLabel(admin, task)}`,
+  }));
 
   // Runs after the response is sent (next/server `after`) so the UI doesn't wait
   // on notifications/emails. Same recipients and content as before.

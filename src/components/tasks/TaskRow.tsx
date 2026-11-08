@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { toggleTaskStatus, deleteTask } from '@/app/actions/tasks';
 import { ConfirmDialog } from '@/components/ui';
+import { DueDateBadge } from './DueDateBadge';
 import type { Profile, Task } from '@/lib/types';
 
 interface TaskRowProps {
@@ -244,6 +245,13 @@ export function TaskRow({
                 by Owner
               </span>
             )}
+
+          {/* Due date */}
+          {task.due_date && (
+            <span className="ml-2 inline-flex align-middle">
+              <DueDateBadge dueDate={task.due_date} completed={isCompleted} compact />
+            </span>
+          )}
         </div>
 
         {/* Sequentiality toggle / badge */}

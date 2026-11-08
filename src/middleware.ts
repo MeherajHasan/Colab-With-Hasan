@@ -48,6 +48,11 @@ export async function middleware(request: NextRequest) {
 
   const { pathname, searchParams } = request.nextUrl;
 
+  // Scheduled jobs (Vercel Cron) authenticate with CRON_SECRET in the route itself
+  if (pathname.startsWith('/api/cron/')) {
+    return NextResponse.next();
+  }
+
   // Public routes — no auth required
   const publicRoutes = ['/login', '/set-password', '/reset-password'];
   const isPublicRoute = publicRoutes.some((route) => pathname.startsWith(route));

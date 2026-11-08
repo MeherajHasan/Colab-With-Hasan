@@ -8,6 +8,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { X, Loader2, Plus, Trash2, ChevronDown, ChevronRight, AlertTriangle } from 'lucide-react';
 import { RichTextarea, CollaboratorBadge } from '@/components/ui';
 import { createTaskBatch } from '@/app/actions/tasks';
+import { todayInDhaka, dateInputClass } from './DueDateBadge';
 import type { Profile } from '@/lib/types';
 
 const subtaskSchema = z.object({
@@ -18,6 +19,12 @@ const subtaskSchema = z.object({
 const taskSchema = z.object({
   title: z.string().min(1, 'Task title is required.'),
   description: z.string().optional(),
+  // Optional due date (YYYY-MM-DD from <input type="date">); empty string = none
+  dueDate: z
+    .string()
+    .optional()
+    .refine((v) => !v || /^\d{4}-\d{2}-\d{2}$/.test(v), 'Pick a valid date.')
+    .refine((v) => !v || v >= todayInDhaka(), "Due date can't be in the past."),
   subtasks: z.array(subtaskSchema).optional(),
 });
 
@@ -61,7 +68,7 @@ export function DynamicTaskBuilder({
     defaultValues: {
       assignedTo: initialAssignee,
       isSequential: false,
-      tasks: [{ title: '', description: '', subtasks: [] }],
+      tasks: [{ title: '', description: '', dueDate: '', subtasks: [] }],
     },
   });
 
@@ -81,6 +88,7 @@ export function DynamicTaskBuilder({
       tasks: values.tasks.map((t) => ({
         title: t.title,
         description: t.description,
+        dueDate: t.dueDate || undefined,
         subtasks: t.subtasks?.map((st) => ({
           title: st.title,
           description: st.description,
@@ -247,7 +255,7 @@ export function DynamicTaskBuilder({
                 type="button"
                 onClick={() => {
                   if (taskCount >= 50) return;
-                  append({ title: '', description: '', subtasks: [] });
+                  append({ title: '', description: '', dueDate: '', subtasks: [] });
                 }}
                 className="btn btn-secondary w-full"
                 disabled={taskCount >= 50}
@@ -365,6 +373,25 @@ function TaskBuilderRow({
               />
             )}
           />
+
+          {/* Due date (optional) */}
+          <div>
+            <label className="flex flex-wrap items-center gap-2 text-xs text-text-secondary">
+              <span>Due date</span>
+              <input
+                type="date"
+                min={todayInDhaka()}
+                className={dateInputClass}
+                {...register(`tasks.${index}.dueDate`)}
+              />
+              <span className="text-text-muted">(optional)</span>
+            </label>
+            {errors?.tasks?.[index]?.dueDate && (
+              <p className="mt-1 text-xs text-danger">
+                {errors.tasks[index].dueDate.message}
+              </p>
+            )}
+          </div>
 
           {/* Subtask toggle */}
           <div>

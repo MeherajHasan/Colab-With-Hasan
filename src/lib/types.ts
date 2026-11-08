@@ -30,7 +30,8 @@ export type NotificationType =
   | 'task_updated'
   | 'new_comment'
   | 'project_added'
-  | 'project_updated';
+  | 'project_updated'
+  | 'task_due_soon';
 
 // ---- Database row types ----
 
@@ -41,6 +42,10 @@ export interface Profile {
   is_active: boolean;
   is_owner: boolean;
   created_at: string;
+  /** University / company, shown next to the name (optional) */
+  affiliation?: string | null;
+  /** Public URL of the profile picture (Supabase storage "avatars" bucket) */
+  avatar_url?: string | null;
 }
 
 export interface Project {
@@ -81,6 +86,10 @@ export interface Task {
   completed_by: string | null;
   created_at: string;
   updated_at: string;
+  /** Due date as YYYY-MM-DD (no time), or null */
+  due_date?: string | null;
+  /** When the "due tomorrow" reminder was sent (so it's sent only once) */
+  due_reminder_sent_at?: string | null;
 }
 
 export interface Comment {
@@ -112,6 +121,49 @@ export interface Notification {
   project_id: string | null;
   task_id: string | null;
   read_at: string | null;
+  created_at: string;
+}
+
+export interface TaskAttachment {
+  id: string;
+  task_id: string;
+  project_id: string;
+  uploaded_by: string | null;
+  file_name: string;
+  storage_path: string;
+  size_bytes: number;
+  mime_type: string | null;
+  created_at: string;
+}
+
+/** What happened, for the per-project activity history. */
+export type ActivityAction =
+  | 'project_created'
+  | 'project_updated'
+  | 'project_archived'
+  | 'project_unarchived'
+  | 'member_added'
+  | 'member_removed'
+  | 'task_created'
+  | 'task_edited'
+  | 'task_completed'
+  | 'task_reopened'
+  | 'task_reassigned'
+  | 'task_deleted'
+  | 'task_reset'
+  | 'task_due_date_changed'
+  | 'comment_added'
+  | 'attachment_added'
+  | 'attachment_removed';
+
+export interface ActivityEntry {
+  id: string;
+  project_id: string;
+  actor_id: string | null;
+  action: ActivityAction;
+  task_id: string | null;
+  /** Human-readable, e.g. 'completed "Write the introduction"' (shown after the actor's name) */
+  summary: string;
   created_at: string;
 }
 

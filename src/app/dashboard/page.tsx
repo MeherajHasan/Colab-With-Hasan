@@ -120,7 +120,9 @@ export default async function DashboardPage() {
         id: user.id,
         email: user.email || '',
         display_name: user.user_metadata?.display_name || user.email?.split('@')[0] || 'Researcher',
-        is_owner: true,
+        // Never grant admin automatically: a signed-in account without a profile row
+        // (e.g. a half-deleted user) must not become the owner.
+        is_owner: false,
         is_active: true,
       })
       .select('*')
@@ -232,6 +234,7 @@ export default async function DashboardPage() {
           display_name: profile.display_name,
           email: profile.email,
           is_owner: profile.is_owner,
+          avatar_url: profile.avatar_url ?? null,
         }}
         unreadCount={unreadCount || 0}
       />
