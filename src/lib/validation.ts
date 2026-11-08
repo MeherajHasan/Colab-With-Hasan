@@ -100,6 +100,18 @@ export const editProjectSchema = z.object({
 
 // ---- Tasks ----
 
+/** A calendar date YYYY-MM-DD, or null to clear it. */
+export const dueDateSchema = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, 'Invalid date.')
+  .refine((v) => {
+    // Real calendar date only (no Feb 31) within a sane range
+    const d = new Date(`${v}T00:00:00Z`);
+    const year = Number(v.slice(0, 4));
+    return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v && year >= 2000 && year <= 2100;
+  }, 'Invalid date.')
+  .nullable();
+
 const subtaskInput = z.object({
   title: requiredText(LIMITS.taskTitle, 'Subtask title'),
   description: text(LIMITS.taskDescription, 'Subtask description').optional(),
@@ -114,6 +126,7 @@ export const createTaskBatchSchema = z.object({
       z.object({
         title: requiredText(LIMITS.taskTitle, 'Task title'),
         description: text(LIMITS.taskDescription, 'Task description').optional(),
+        dueDate: dueDateSchema.optional(),
         subtasks: z.array(subtaskInput).max(LIMITS.subtasksPerTask, 'Too many subtasks.').optional(),
       })
     )
@@ -125,6 +138,7 @@ export const editTaskSchema = z.object({
   title: requiredText(LIMITS.taskTitle, 'Task title').optional(),
   description: text(LIMITS.taskDescription, 'Task description').optional(),
   is_sequential: z.boolean().optional(),
+  due_date: dueDateSchema.optional(),
 });
 
 export const taskStatusSchema = z.enum(['pending', 'completed']);

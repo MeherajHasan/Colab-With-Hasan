@@ -212,6 +212,7 @@ export default async function ProjectDetailPage({
           display_name: profile.display_name,
           email: profile.email,
           is_owner: profile.is_owner,
+          avatar_url: profile.avatar_url ?? null,
         }}
         unreadCount={unreadCount || 0}
       />

@@ -5,6 +5,7 @@ import { usePathname } from 'next/navigation';
 import { ThemeToggle } from '@/components/ui/ThemeToggle';
 import { LogOut, Users, LayoutDashboard } from 'lucide-react';
 import { NotificationBell } from './NotificationBell';
+import { Avatar } from '@/components/ui/Avatar';
 
 interface NavbarProps {
   user?: {
@@ -12,6 +13,7 @@ interface NavbarProps {
     display_name: string;
     email: string;
     is_owner: boolean;
+    avatar_url?: string | null;
   } | null;
   unreadCount?: number;
 }
@@ -72,15 +74,26 @@ export function Navbar({ user, unreadCount = 0 }: NavbarProps) {
 
             {user && (
               <div className="flex items-center gap-3 ml-2 pl-2 border-l border-border">
-                {/* User info */}
-                <div className="hidden sm:block text-right">
-                  <p className="text-sm font-medium text-text-primary leading-tight">
-                    {user.display_name}
-                  </p>
-                  <p className="text-xs text-text-muted leading-tight">
-                    {user.is_owner ? 'Owner' : 'Collaborator'}
-                  </p>
-                </div>
+                {/* User info: links to profile settings */}
+                <Link
+                  href="/settings"
+                  prefetch={true}
+                  className={`flex items-center gap-2.5 rounded-[var(--radius)] px-1.5 py-1 transition-colors hover:bg-bg-elevated ${
+                    pathname === '/settings' ? 'bg-bg-elevated' : ''
+                  }`}
+                  title="Profile settings"
+                  aria-label="Profile settings"
+                >
+                  <div className="hidden sm:block text-right">
+                    <p className="text-sm font-medium text-text-primary leading-tight">
+                      {user.display_name}
+                    </p>
+                    <p className="text-xs text-text-muted leading-tight">
+                      {user.is_owner ? 'Owner' : 'Collaborator'}
+                    </p>
+                  </div>
+                  <Avatar name={user.display_name} src={user.avatar_url} size="md" title="Profile settings" />
+                </Link>
 
                 {/* Logout */}
                 <form action="/auth/signout" method="POST">
