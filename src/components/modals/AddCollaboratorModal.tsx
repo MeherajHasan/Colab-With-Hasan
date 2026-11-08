@@ -90,7 +90,7 @@ export function AddCollaboratorModal({
                   key={user.id}
                   className="flex items-center gap-3 p-3 rounded-[var(--radius)] bg-bg-primary hover:bg-bg-elevated transition-colors"
                 >
-                  <CollaboratorBadge name={user.display_name} size="md" />
+                  <CollaboratorBadge name={user.display_name} src={user.avatar_url} size="md" />
                   <div className="flex-1 min-w-0">
                     <p className="text-sm font-medium text-text-primary truncate">
                       {user.display_name}

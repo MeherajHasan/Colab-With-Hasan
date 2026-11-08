@@ -183,7 +183,7 @@ export function DynamicTaskBuilder({
                     </>
                   ) : (
                     <div className="flex items-center gap-2.5 p-2.5 rounded-[var(--radius)] bg-bg-primary border border-border">
-                      <CollaboratorBadge name={currentUser.display_name} size="sm" />
+                      <CollaboratorBadge name={currentUser.display_name} src={currentUser.avatar_url} size="sm" />
                       <div className="min-w-0">
                         <span className="text-sm font-medium text-text-primary block truncate">
                           {currentUser.display_name}

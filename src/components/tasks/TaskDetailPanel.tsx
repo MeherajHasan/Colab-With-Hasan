@@ -426,6 +426,7 @@ export function TaskDetailPanel({
                     <>
                       <CollaboratorBadge
                         name={assignee.display_name}
+                        src={assignee.avatar_url}
                         size="sm"
                       />
                       <span className="text-sm text-text-primary">
@@ -707,7 +708,7 @@ export function TaskDetailPanel({
                       className="w-full flex items-center gap-3 p-3 rounded-[var(--radius)] bg-bg-primary hover:bg-bg-elevated transition-colors text-left"
                       onClick={() => handleReassign(m.id)}
                     >
-                      <CollaboratorBadge name={m.display_name} size="md" />
+                      <CollaboratorBadge name={m.display_name} src={m.avatar_url} size="md" />
                       <div>
                         <p className="text-sm font-medium text-text-primary">
                           {m.display_name}
@@ -811,6 +812,7 @@ function CommentItem({
         <div className="flex items-center gap-2 min-w-0">
           <CollaboratorBadge
             name={comment.profile?.display_name || '?'}
+            src={comment.profile?.avatar_url}
             size="sm"
           />
           <span className="text-sm font-medium text-text-primary truncate">

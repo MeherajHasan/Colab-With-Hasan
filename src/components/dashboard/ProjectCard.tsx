@@ -132,6 +132,7 @@ export function ProjectCard({ project, isOwner }: ProjectCardProps) {
                     key={member.id}
                     name={member.display_name}
                     email={member.email}
+                    src={member.avatar_url}
                     size="sm"
                   />
                 ))}
