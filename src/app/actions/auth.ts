@@ -5,6 +5,13 @@ import { createClient } from '@/lib/supabase/server';
 import { sendEmail, otpEmailHtml, taskAssignmentEmailHtml } from '@/lib/email';
 import { revalidatePath } from 'next/cache';
 import crypto from 'crypto';
+import {
+  check,
+  idSchema,
+  createUserSchema,
+  verifyOtpSchema,
+  changePasswordSchema,
+} from '@/lib/validation';
 
 // ---- Helpers ----
 
@@ -54,6 +61,10 @@ export async function createUser(data: {
   email: string;
   displayName: string;
 }) {
+  const input = check(createUserSchema, data);
+  if (input.error !== undefined) return { error: input.error };
+  data = input.data;
+
   await requireOwner();
   const admin = createAdminClient();
 
@@ -107,6 +118,8 @@ export async function createUser(data: {
  * Force password reset for a user (Owner-triggered, FR4a)
  */
 export async function forcePasswordReset(userId: string) {
+  if (check(idSchema, userId).error) return { error: 'Invalid id.' };
+
   await requireOwner();
   const admin = createAdminClient();
 
@@ -145,8 +158,17 @@ export async function forcePasswordReset(userId: string) {
   return { success: true, otp };
 }
 
+/** Wrong guesses allowed before a code stops working (brute-force protection). */
+const MAX_OTP_ATTEMPTS = 5;
+
 /** Seconds a user must wait between self-requested reset codes. Matches the form's countdown. */
 const RESET_CODE_COOLDOWN_SECONDS = 60;
+
+/**
+ * Reset codes a user can request per 24 hours. With 5 guesses per code this caps
+ * guessing at 25 tries a day, so requesting fresh codes can't be used to brute-force.
+ */
+const RESET_CODES_PER_DAY = 5;
 
 /**
  * Finds a profile by email (as typed or lowercased, surrounding spaces ignored),
@@ -203,6 +225,20 @@ export async function requestPasswordReset(email: string): Promise<RequestPasswo
     .order('created_at', { ascending: false })
     .limit(1);
 
+  // Daily cap (see RESET_CODES_PER_DAY)
+  const { count: codesToday } = await admin
+    .from('otp_codes')
+    .select('id', { count: 'exact', head: true })
+    .eq('user_id', profile.id)
+    .eq('purpose', 'password_reset')
+    .gte('created_at', new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString());
+
+  if ((codesToday ?? 0) >= RESET_CODES_PER_DAY) {
+    return {
+      error: 'Too many codes requested today. Try again tomorrow, or ask Hasan (the admin) to reset your password.',
+    };
+  }
+
   if (recentOtps && recentOtps.length > 0) {
     const elapsed = (Date.now() - new Date(recentOtps[0].created_at).getTime()) / 1000;
     const retryAfter = Math.min(
@@ -253,6 +289,10 @@ export async function verifyOtpAndSetPassword(data: {
   otp: string;
   newPassword: string;
 }) {
+  const input = check(verifyOtpSchema, data);
+  if (input.error !== undefined) return { error: input.error };
+  data = input.data;
+
   const admin = createAdminClient();
 
   // Find the user
@@ -265,26 +305,45 @@ export async function verifyOtpAndSetPassword(data: {
   const userId = profile.id;
   const otpHash = hashOtp(data.otp);
 
-  // Find matching OTP: correct hash, not used, not expired
-  const { data: otpRecords } = await admin
-    .from('otp_codes')
-    .select('*')
-    .eq('user_id', userId)
-    .eq('code_hash', otpHash)
-    .is('used_at', null)
-    .gte('expires_at', new Date().toISOString())
-    .order('created_at', { ascending: false })
-    .limit(1);
+  // Check the code and count the attempt in one database step (consume_otp, see
+  // supabase/migrations/2026-11-08-otp-attempt-limit.sql). After 5 wrong guesses the
+  // user's codes stop working, so a 6-digit code can't be brute-forced.
+  const { data: accepted, error: consumeError } = await admin.rpc('consume_otp', {
+    p_user_id: userId,
+    p_code_hash: otpHash,
+    p_max_attempts: MAX_OTP_ATTEMPTS,
+  });
 
-  if (!otpRecords || otpRecords.length === 0) {
-    return { error: 'Invalid or expired code. Please request a new one.' };
+  if (consumeError) {
+    // Function not installed yet (migration not run): fall back to the plain check
+    if (consumeError.code !== 'PGRST202') {
+      console.error('verifyOtpAndSetPassword: consume_otp failed:', consumeError);
+      return { error: 'Could not verify the code. Please try again.' };
+    }
+
+    const { data: otpRecords } = await admin
+      .from('otp_codes')
+      .select('id')
+      .eq('user_id', userId)
+      .eq('code_hash', otpHash)
+      .is('used_at', null)
+      .gte('expires_at', new Date().toISOString())
+      .order('created_at', { ascending: false })
+      .limit(1);
+
+    if (!otpRecords || otpRecords.length === 0) {
+      return { error: 'Invalid or expired code. Please request a new one.' };
+    }
+
+    await admin
+      .from('otp_codes')
+      .update({ used_at: new Date().toISOString() })
+      .eq('id', otpRecords[0].id);
+  } else if (!accepted) {
+    return {
+      error: `Invalid or expired code. After ${MAX_OTP_ATTEMPTS} wrong tries the code stops working, so request a new one if needed.`,
+    };
   }
-
-  // Mark OTP as used
-  await admin
-    .from('otp_codes')
-    .update({ used_at: new Date().toISOString() })
-    .eq('id', otpRecords[0].id);
 
   // Set the new password
   const { error: updateError } = await admin.auth.admin.updateUserById(
@@ -303,6 +362,8 @@ export async function verifyOtpAndSetPassword(data: {
  * Deactivate a user account (Owner only, FR5)
  */
 export async function deactivateUser(userId: string) {
+  if (check(idSchema, userId).error) return { error: 'Invalid id.' };
+
   try {
     await requireOwner();
     const admin = createAdminClient();
@@ -329,6 +390,8 @@ export async function deactivateUser(userId: string) {
  * Reactivate a user account (Owner only, FR5)
  */
 export async function reactivateUser(userId: string) {
+  if (check(idSchema, userId).error) return { error: 'Invalid id.' };
+
   try {
     await requireOwner();
     const admin = createAdminClient();
@@ -355,6 +418,8 @@ export async function reactivateUser(userId: string) {
  * Permanently delete a user (Owner only)
  */
 export async function deleteUser(userId: string) {
+  if (check(idSchema, userId).error) return { error: 'Invalid id.' };
+
   try {
     const caller = await requireOwner();
     const admin = createAdminClient();
@@ -416,6 +481,10 @@ export async function changePassword(data: {
   currentPassword: string;
   newPassword: string;
 }) {
+  const input = check(changePasswordSchema, data);
+  if (input.error !== undefined) return { error: input.error };
+  data = input.data;
+
   const supabase = await createClient();
   const {
     data: { user },

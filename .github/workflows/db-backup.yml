@@ -1,0 +1,81 @@
+# Weekly encrypted backup of the Supabase database.
+#
+# Every Monday ~03:17 (Dhaka) this dumps the database, encrypts the dump with a
+# passphrase (AES-256) and stores it as a workflow artifact for 90 days:
+# GitHub → Actions → "Database backup" → a run → Artifacts.
+# It can also be run any time from that page with "Run workflow".
+#
+# Needs two repository secrets (Settings → Secrets and variables → Actions):
+#   SUPABASE_DB_URL    Supabase → Connect → "Session pooler" connection string, with the
+#                      database password filled in (postgresql://postgres.<ref>:<password>@...)
+#   BACKUP_PASSPHRASE  a long random passphrase; keep a copy somewhere safe,
+#                      backups can't be opened without it
+#
+# Restore (test this once so you know it works):
+#   gpg -d colab-db-YYYY-MM-DD.tar.gz.gpg > backup.tar.gz && tar -xzf backup.tar.gz
+#   public.sql     the app's tables, functions, policies and data (public schema)
+#   auth-data.sql  user accounts (Supabase auth schema, data only)
+#   Into a NEW Supabase project, in this order:
+#     1. psql "<database url>" -f auth-data.sql   (accounts first: profiles point to them)
+#     2. psql "<database url>" -f public.sql
+#     3. re-run the "handle_new_user" trigger part of supabase-schema.sql
+#        (that trigger lives on auth.users, so it isn't in either file)
+#   Into the SAME project (data lost, accounts fine): restore just the tables you need
+#   from public.sql.
+
+name: Database backup
+
+on:
+  schedule:
+    - cron: '17 21 * * 0' # Sundays 21:17 UTC = Mondays 03:17 in Dhaka
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check secrets
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+        run: |
+          if [ -z "$SUPABASE_DB_URL" ] || [ -z "$BACKUP_PASSPHRASE" ]; then
+            echo "::error::Add the SUPABASE_DB_URL and BACKUP_PASSPHRASE repository secrets first."
+            exit 1
+          fi
+
+      - name: Dump database
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          mkdir -p backup
+          DB_URL="$SUPABASE_DB_URL" docker run --rm -e DB_URL -v "$PWD/backup:/backup" postgres:18 bash -ec '
+            pg_dump "$DB_URL" --schema=public --no-owner -f /backup/public.sql
+            pg_dump "$DB_URL" --schema=auth --data-only --no-owner --no-privileges --exclude-table=auth.schema_migrations -f /backup/auth-data.sql
+          '
+          ls -la backup
+          # Fail if the dump is suspiciously empty
+          test "$(stat -c %s backup/public.sql)" -gt 1000
+
+      - name: Encrypt
+        env:
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+        run: |
+          name="colab-db-$(date -u +%Y-%m-%d)"
+          tar -czf "$name.tar.gz" -C backup .
+          printf '%s' "$BACKUP_PASSPHRASE" | gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 \
+            --symmetric --cipher-algo AES256 -o "$name.tar.gz.gpg" "$name.tar.gz"
+          rm -rf backup "$name.tar.gz"
+          echo "BACKUP_NAME=$name" >> "$GITHUB_ENV"
+
+      - name: Store backup (90 days)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.BACKUP_NAME }}
+          path: ${{ env.BACKUP_NAME }}.tar.gz.gpg
+          retention-days: 90
+          if-no-files-found: error
