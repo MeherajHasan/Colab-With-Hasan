@@ -5,6 +5,7 @@ import { createAdminClient } from '@/lib/supabase/admin';
 import { revalidatePath } from 'next/cache';
 import { after } from 'next/server';
 import { createInAppNotification } from '@/lib/notify';
+import { check, idSchema, createProjectSchema, editProjectSchema } from '@/lib/validation';
 
 // ---- Helpers ----
 
@@ -41,6 +42,10 @@ export async function createProject(data: {
   overleafLink: string;
   collaboratorIds?: string[];
 }) {
+  const input = check(createProjectSchema, data);
+  if (input.error !== undefined) return { error: input.error };
+  data = input.data;
+
   try {
     const { user, profile, admin } = await requireOwner();
 
@@ -145,6 +150,11 @@ export async function editProject(
     publicationLink?: string;
   }
 ) {
+  if (check(idSchema, projectId).error) return { error: 'Invalid id.' };
+  const input = check(editProjectSchema, data);
+  if (input.error !== undefined) return { error: input.error };
+  data = input.data;
+
   try {
     const { profile, admin } = await requireOwner();
 
@@ -238,6 +248,8 @@ export async function editProject(
 }
 
 export async function addCollaborator(projectId: string, userId: string) {
+  if (check(idSchema, projectId).error || check(idSchema, userId).error) return { error: 'Invalid id.' };
+
   try {
     const { profile, admin } = await requireOwner();
 
@@ -292,6 +304,8 @@ export async function addCollaborator(projectId: string, userId: string) {
 }
 
 export async function removeCollaborator(projectId: string, userId: string) {
+  if (check(idSchema, projectId).error || check(idSchema, userId).error) return { error: 'Invalid id.' };
+
   try {
     const { profile, admin } = await requireOwner();
 
@@ -348,6 +362,8 @@ export async function removeCollaborator(projectId: string, userId: string) {
 }
 
 export async function archiveProject(projectId: string) {
+  if (check(idSchema, projectId).error) return { error: 'Invalid id.' };
+
   try {
     const { admin } = await requireOwner();
 
@@ -365,6 +381,8 @@ export async function archiveProject(projectId: string) {
 }
 
 export async function unarchiveProject(projectId: string) {
+  if (check(idSchema, projectId).error) return { error: 'Invalid id.' };
+
   try {
     const { admin } = await requireOwner();
 
@@ -382,6 +400,8 @@ export async function unarchiveProject(projectId: string) {
 }
 
 export async function deleteProject(projectId: string) {
+  if (check(idSchema, projectId).error) return { error: 'Invalid id.' };
+
   try {
     const { admin } = await requireOwner();
 

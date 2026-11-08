@@ -4,6 +4,7 @@ import { createClient } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { revalidatePath } from 'next/cache';
 import type { Notification } from '@/lib/types';
+import { check, idSchema } from '@/lib/validation';
 
 // createInAppNotification lives in '@/lib/notify' (server-only, not a public server action).
 
@@ -11,6 +12,8 @@ import type { Notification } from '@/lib/types';
  * Get the latest notifications for the logged-in user.
  */
 export async function getNotifications(limit = 20): Promise<{ notifications: Notification[]; error?: string }> {
+  limit = Number.isInteger(limit) ? Math.min(Math.max(limit, 1), 100) : 20;
+
   try {
     const supabase = await createClient();
     const {
@@ -75,6 +78,8 @@ export async function markAllNotificationsAsRead(): Promise<{ success: boolean; 
  * Mark a single notification as read.
  */
 export async function markNotificationAsRead(notificationId: string): Promise<{ success: boolean; error?: string }> {
+  if (check(idSchema, notificationId).error) return { success: false, error: 'Invalid id.' };
+
   try {
     const supabase = await createClient();
     const {

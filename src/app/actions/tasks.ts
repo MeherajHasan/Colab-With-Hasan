@@ -6,6 +6,15 @@ import { revalidatePath } from 'next/cache';
 import { after } from 'next/server';
 import { sendEmail, taskAssignmentEmailHtml } from '@/lib/email';
 import { createInAppNotification } from '@/lib/notify';
+import {
+  check,
+  idSchema,
+  createTaskBatchSchema,
+  editTaskSchema,
+  taskStatusSchema,
+  reorderTasksSchema,
+  commentBodySchema,
+} from '@/lib/validation';
 
 // ---- Helpers ----
 
@@ -53,6 +62,10 @@ export async function createTaskBatch(data: {
   isSequential: boolean;
   tasks: TaskInput[];
 }) {
+  const input = check(createTaskBatchSchema, data);
+  if (input.error !== undefined) return { error: input.error };
+  data = input.data;
+
   const { user, profile, admin } = await getCallerWithRole();
 
   // If not owner, the caller can ONLY create tasks for themselves in projects they belong to
@@ -221,6 +234,9 @@ export async function toggleTaskStatus(
   taskId: string,
   newStatus: 'pending' | 'completed'
 ) {
+  if (check(idSchema, taskId).error) return { error: 'Invalid id.' };
+  if (check(taskStatusSchema, newStatus).error) return { error: 'Invalid status.' };
+
   const { user, profile, supabase } = await getCallerWithRole();
 
   // Fetch the task
@@ -354,6 +370,11 @@ export async function editTask(
   taskId: string,
   data: { title?: string; description?: string; is_sequential?: boolean }
 ) {
+  if (check(idSchema, taskId).error) return { error: 'Invalid id.' };
+  const input = check(editTaskSchema, data);
+  if (input.error !== undefined) return { error: input.error };
+  data = input.data;
+
   const { user, profile, admin } = await getCallerWithRole();
 
   const { data: task } = await admin
@@ -450,6 +471,9 @@ export async function editTask(
  * Toggle task sequential setting (Owner only)
  */
 export async function toggleTaskSequential(taskId: string, isSequential: boolean) {
+  if (check(idSchema, taskId).error) return { error: 'Invalid id.' };
+  if (typeof isSequential !== 'boolean') return { error: 'Invalid input.' };
+
   const { profile, supabase, admin } = await requireOwner();
 
   const { data: task, error: fetchError } = await supabase
@@ -542,6 +566,11 @@ export async function reorderTasks(
   projectId: string,
   taskUpdates: { id: string; order_index: number; assigned_to?: string | null }[]
 ) {
+  if (check(idSchema, projectId).error) return { error: 'Invalid id.' };
+  const updates = check(reorderTasksSchema, taskUpdates);
+  if (updates.error !== undefined) return { error: updates.error };
+  taskUpdates = updates.data;
+
   const { profile, supabase, admin } = await requireOwner();
 
   if (!taskUpdates || taskUpdates.length === 0) {
@@ -640,6 +669,8 @@ export async function reorderTasks(
  * Reassign a task to a different collaborator (Owner only, FR21)
  */
 export async function reassignTask(taskId: string, newAssigneeId: string) {
+  if (check(idSchema, taskId).error || check(idSchema, newAssigneeId).error) return { error: 'Invalid id.' };
+
   const { profile, supabase } = await requireOwner();
 
   const { data: task } = await supabase
@@ -719,6 +750,8 @@ export async function reassignTask(taskId: string, newAssigneeId: string) {
  * Delete a task (Owner or Task Creator) — cascades to subtasks + comments
  */
 export async function deleteTask(taskId: string) {
+  if (check(idSchema, taskId).error) return { error: 'Invalid id.' };
+
   try {
     const { user, profile, admin } = await getCallerWithRole();
 
@@ -783,6 +816,8 @@ export async function deleteTask(taskId: string) {
  * Reset task progress (Owner only, FR20)
  */
 export async function resetTaskProgress(taskId: string) {
+  if (check(idSchema, taskId).error) return { error: 'Invalid id.' };
+
   const { profile, admin } = await requireOwner();
 
   const { data: task } = await admin
@@ -853,6 +888,12 @@ export async function addComment(
   body: string,
   parentCommentId?: string | null
 ) {
+  if (check(idSchema, taskId).error) return { error: 'Invalid id.' };
+  if (parentCommentId && check(idSchema, parentCommentId).error) return { error: 'Invalid id.' };
+  const bodyInput = check(commentBodySchema, body);
+  if (bodyInput.error !== undefined) return { error: bodyInput.error };
+  body = bodyInput.data;
+
   const { user, profile, admin } = await getCallerWithRole();
 
   // Check permission: only assignee or owner
@@ -979,6 +1020,11 @@ export async function addComment(
  * Edit a comment (Author or Owner)
  */
 export async function editComment(commentId: string, body: string) {
+  if (check(idSchema, commentId).error) return { error: 'Invalid id.' };
+  const bodyInput = check(commentBodySchema, body);
+  if (bodyInput.error !== undefined) return { error: bodyInput.error };
+  body = bodyInput.data;
+
   try {
     const { user, profile, admin } = await getCallerWithRole();
 
@@ -1018,6 +1064,8 @@ export async function editComment(commentId: string, body: string) {
  * Delete a comment (Author or Owner)
  */
 export async function deleteComment(commentId: string) {
+  if (check(idSchema, commentId).error) return { error: 'Invalid id.' };
+
   try {
     const { user, profile, admin } = await getCallerWithRole();
 
