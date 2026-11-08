@@ -1,5 +1,14 @@
 @import "tailwindcss";
 
+/* Tailwind v4 shows the normal arrow over buttons; show the hand (pointer) on every
+   clickable button instead, like links. In the base layer so utilities can still override. */
+@layer base {
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]) {
+    cursor: pointer;
+  }
+}
+
 /* ============================================================
    DESIGN TOKENS — from design-guide.md
    Dark mode is the default; light mode activates via .light class
