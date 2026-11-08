@@ -6,6 +6,7 @@ import { ThemeToggle } from '@/components/ui/ThemeToggle';
 import { LogOut, Users, LayoutDashboard } from 'lucide-react';
 import { NotificationBell } from './NotificationBell';
 import { Avatar } from '@/components/ui/Avatar';
+import { ProfileChangesListener } from './ProfileChangesListener';
 
 interface NavbarProps {
   user?: {
@@ -29,6 +30,7 @@ export function Navbar({ user, unreadCount = 0 }: NavbarProps) {
 
   return (
     <nav className="sticky top-0 z-40 border-b border-border bg-bg-primary/80 backdrop-blur-md">
+      {user && <ProfileChangesListener />}
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         <div className="flex h-14 items-center justify-between">
           {/* Left: logo + nav links */}

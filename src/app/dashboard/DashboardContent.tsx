@@ -349,6 +349,7 @@ export function DashboardContent({
                         <div className="flex items-center gap-2">
                           <CollaboratorBadge
                             name={collab.display_name}
+                            src={collab.avatar_url}
                             size="sm"
                           />
                           <span className="text-text-primary">

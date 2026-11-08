@@ -632,7 +632,7 @@ export function ProjectDetailContent({
               key={member.id}
               className="flex items-center gap-3 p-3 rounded-[var(--radius)] bg-bg-primary"
             >
-              <CollaboratorBadge name={member.display_name} size="md" />
+              <CollaboratorBadge name={member.display_name} src={member.avatar_url} size="md" />
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-2">
                   <span className="text-sm font-medium text-text-primary truncate">

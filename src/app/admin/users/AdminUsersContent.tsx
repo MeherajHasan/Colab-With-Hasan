@@ -152,7 +152,7 @@ export function AdminUsersContent({ users, currentUser }: AdminUsersContentProps
                 >
                   <td className="py-3 px-4">
                     <div className="flex items-center gap-2">
-                      <CollaboratorBadge name={user.display_name} size="sm" />
+                      <CollaboratorBadge name={user.display_name} src={user.avatar_url} size="sm" />
                       <div>
                         <span className="text-text-primary font-medium">
                           {user.display_name}

@@ -164,7 +164,7 @@ export function TaskList({
             <div className="flex items-center gap-2 mb-4 pb-3 border-b border-border/50">
               {!isUnassigned && member ? (
                 <>
-                  <CollaboratorBadge name={member.display_name} size="sm" />
+                  <CollaboratorBadge name={member.display_name} src={member.avatar_url} size="sm" />
                   <span className="text-sm font-medium text-text-primary">
                     {member.display_name}
                   </span>

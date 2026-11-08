@@ -1,6 +1,10 @@
+import { Avatar } from './Avatar';
+
 interface CollaboratorBadgeProps {
   name: string;
   email?: string;
+  /** Profile picture URL; when set, the picture is shown instead of the initials */
+  src?: string | null;
   size?: 'sm' | 'md' | 'lg';
   className?: string;
 }
@@ -35,7 +39,21 @@ export function CollaboratorBadge({
   email,
   size = 'md',
   className = '',
+  src,
 }: CollaboratorBadgeProps) {
+  // Profile picture (falls back to the same initials circle if it fails to load)
+  if (src) {
+    return (
+      <Avatar
+        name={name}
+        src={src}
+        size={size}
+        className={className}
+        title={email ? `${name} (${email})` : name}
+      />
+    );
+  }
+
   const initials = getInitials(name);
   const bgColor = getAvatarColor(name || email || '');
 

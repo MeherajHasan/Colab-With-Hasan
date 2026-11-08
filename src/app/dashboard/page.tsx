@@ -164,7 +164,7 @@ export default async function DashboardPage() {
   const [allMembersRes, allTasksRes, allProfilesRes] = await Promise.all([
     admin
       .from('project_members')
-      .select('project_id, user_id, profiles(id, email, display_name, is_active, is_owner)')
+      .select('project_id, user_id, profiles(id, email, display_name, is_active, is_owner, avatar_url)')
       .in('project_id', targetIds),
     admin
       .from('tasks')
