@@ -128,8 +128,10 @@ export function Navbar({ user, unreadCount = 0 }: NavbarProps) {
               onClick={() => handleNavClick('/dashboard')}
               className="group flex items-center gap-2.5 min-w-0 py-1 cursor-pointer"
             >
-              <span className="font-display text-[15px] sm:text-base font-semibold tracking-tight text-ink group-hover:text-signal transition-colors inline-flex items-center gap-1.5 whitespace-nowrap">
-                <span>Meheraj Hasan</span>
+              <span className="font-display text-[15px] sm:text-base font-semibold tracking-tight text-ink group-hover:text-signal transition-colors inline-flex items-center gap-1.5 min-w-0">
+                <span className="truncate max-w-[170px] sm:max-w-[260px]">
+                  {user?.display_name?.trim() || 'Collaborator'}
+                </span>
                 <span
                   aria-hidden="true"
                   className="inline-block w-[6px] h-[6px] bg-signal shrink-0 translate-y-[1px]"
