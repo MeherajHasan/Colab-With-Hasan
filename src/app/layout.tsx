@@ -1,26 +1,40 @@
 import type { Metadata } from 'next';
-import { Inter } from 'next/font/google';
+import { Space_Grotesk, Source_Serif_4 } from 'next/font/google';
 import { ThemeProvider } from '@/components/providers/ThemeProvider';
+import { AppShell } from '@/components/layout/AppShell';
 import './globals.css';
 
-const inter = Inter({
+const spaceGrotesk = Space_Grotesk({
   subsets: ['latin'],
-  variable: '--font-inter',
+  weight: ['500', '600'],
+  variable: '--font-space-grotesk',
+  display: 'swap',
+});
+
+const sourceSerif4 = Source_Serif_4({
+  subsets: ['latin'],
+  weight: ['400', '500', '600'],
+  style: ['normal', 'italic'],
+  variable: '--font-source-serif-4',
   display: 'swap',
 });
 
 export const metadata: Metadata = {
-  title: 'ColabWithHasan — Research Task Collaboration',
+  title: 'Collaborator Portal — Meheraj Hasan',
   description:
-    'A task-collaboration app for research and paper projects. Manage projects, assign sequential tasks, and track progress with your team.',
+    'Research collaboration portal for Meheraj Hasan — manage manuscripts, sequential milestones, reviews, and team workflows.',
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" suppressHydrationWarning className={`${inter.variable} h-full`}>
-      <body className="min-h-full flex flex-col antialiased">
+    <html
+      lang="en"
+      suppressHydrationWarning
+      className={`${spaceGrotesk.variable} ${sourceSerif4.variable} h-full`}
+    >
+      <body className="min-h-full overflow-x-clip bg-paper text-ink antialiased selection:bg-signal-dim selection:text-ink">
         <ThemeProvider>
-          {children}
+          <AppShell>{children}</AppShell>
         </ThemeProvider>
       </body>
     </html>

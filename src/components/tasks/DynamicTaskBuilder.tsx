@@ -5,8 +5,8 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { X, Loader2, Plus, Trash2, ChevronDown, ChevronRight, AlertTriangle } from 'lucide-react';
-import { RichTextarea, CollaboratorBadge } from '@/components/ui';
+import { X, Loader2, Plus, Trash2, ChevronDown, ChevronRight, AlertTriangle, Info } from 'lucide-react';
+import { RichTextarea, CollaboratorBadge, FloatingInput, FloatingSelect } from '@/components/ui';
 import { createTaskBatch } from '@/app/actions/tasks';
 import { todayInDhaka, dateInputClass } from './DueDateBadge';
 import type { Profile } from '@/lib/types';
@@ -111,7 +111,7 @@ export function DynamicTaskBuilder({
     <AnimatePresence>
       <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
         <motion.div
-          className="absolute inset-0 bg-black/50 backdrop-blur-sm"
+          className="absolute inset-0 bg-black/60 backdrop-blur-[2px]"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
@@ -120,25 +120,26 @@ export function DynamicTaskBuilder({
         />
 
         <motion.div
-          className="relative w-full max-w-2xl bg-bg-secondary border border-border rounded-[var(--radius-lg)] shadow-xl max-h-[90vh] flex flex-col"
-          initial={{ opacity: 0, scale: 0.95 }}
-          animate={{ opacity: 1, scale: 1 }}
-          exit={{ opacity: 0, scale: 0.95 }}
-          transition={{ duration: 0.15 }}
+          className="relative w-full max-w-2xl bg-surface border border-hairline rounded-[2px] shadow-2xl max-h-[90vh] flex flex-col"
+          initial={{ opacity: 0, y: 6 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: 6 }}
+          transition={{ duration: 0.16 }}
         >
           {/* Header */}
-          <div className="flex items-center justify-between p-6 pb-4 border-b border-border">
+          <div className="flex items-center justify-between p-6 pb-4 border-b border-hairline">
             <div>
-              <h2 className="text-lg font-semibold text-text-primary">
-                {isOwner ? 'Dynamic Task Builder' : 'Add Tasks for Yourself'}
+              <h2 className="font-display text-lg font-semibold text-ink">
+                {isOwner ? 'Task batch builder' : 'Add tasks for yourself'}
               </h2>
-              <p className="text-sm text-text-secondary mt-0.5">
+              <p className="font-serif text-sm text-slate mt-0.5">
                 {isOwner
-                  ? 'Add tasks dynamically — set sequencing, add subtasks, assign to a team member.'
+                  ? 'Add tasks dynamically — configure sequencing, subtasks, due dates, and assignee.'
                   : 'Open tasks assigned to yourself — add descriptions, subtasks, or set sequencing.'}
               </p>
             </div>
             <button
+              type="button"
               className="btn btn-icon btn-ghost"
               onClick={onClose}
               aria-label="Close"
@@ -160,35 +161,29 @@ export function DynamicTaskBuilder({
               )}
 
               {/* Assignee + Sequencing controls */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
                 <div>
-                  <label className="block text-sm font-medium text-text-secondary mb-1.5">
-                    Assign to *
-                  </label>
                   {isOwner ? (
-                    <>
-                      <select {...register('assignedTo')}>
-                        <option value="">Select a team member</option>
-                        {assignableMembers.map((m) => (
-                          <option key={m.id} value={m.id}>
-                            {m.display_name} {m.is_owner ? '(Owner)' : ''}
-                          </option>
-                        ))}
-                      </select>
-                      {errors.assignedTo && (
-                        <p className="mt-1 text-xs text-danger">
-                          {errors.assignedTo.message}
-                        </p>
-                      )}
-                    </>
+                    <FloatingSelect
+                      label="Assign to *"
+                      error={errors.assignedTo?.message}
+                      {...register('assignedTo')}
+                    >
+                      <option value="">Select a team member</option>
+                      {assignableMembers.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.display_name} {m.is_owner ? '(Principal)' : ''}
+                        </option>
+                      ))}
+                    </FloatingSelect>
                   ) : (
-                    <div className="flex items-center gap-2.5 p-2.5 rounded-[var(--radius)] bg-bg-primary border border-border">
+                    <div className="flex items-center gap-2.5 p-2.5 rounded-[2px] bg-paper border border-hairline">
                       <CollaboratorBadge name={currentUser.display_name} src={currentUser.avatar_url} size="sm" />
                       <div className="min-w-0">
-                        <span className="text-sm font-medium text-text-primary block truncate">
+                        <span className="font-display text-sm font-medium text-ink block truncate">
                           {currentUser.display_name}
                         </span>
-                        <span className="text-[11px] text-text-muted block">
+                        <span className="font-display text-[11px] text-slate block">
                           Assigned to yourself
                         </span>
                       </div>
@@ -202,20 +197,17 @@ export function DynamicTaskBuilder({
                 </div>
 
                 <div>
-                  <label className="block text-sm font-medium text-text-secondary mb-1.5">
-                    Task ordering
-                  </label>
-                  <label className="flex items-center gap-3 p-2.5 rounded-[var(--radius)] bg-bg-primary border border-border cursor-pointer">
+                  <label className="flex items-center gap-3 p-2.5 rounded-[2px] bg-paper border border-hairline cursor-pointer">
                     <input
                       type="checkbox"
                       {...register('isSequential')}
-                      className="rounded"
+                      className="rounded-[2px]"
                     />
                     <div>
-                      <span className="text-sm text-text-primary font-medium">
-                        Sequential
+                      <span className="font-display text-sm text-ink font-medium">
+                        Sequential ordering
                       </span>
-                      <p className="text-xs text-text-muted mt-0.5">
+                      <p className="font-serif text-xs text-slate mt-0.5">
                         Each task unlocks only after the previous one is completed.
                       </p>
                     </div>
@@ -224,8 +216,11 @@ export function DynamicTaskBuilder({
               </div>
 
               {/* Info about sequential batches */}
-              <div className="text-xs text-text-muted bg-bg-primary rounded-[var(--radius)] px-3 py-2 border border-border/50">
-                💡 Sequencing is set per batch. If you want some tasks sequential and others not, submit multiple batches.
+              <div className="flex items-start gap-2 font-serif text-xs text-slate bg-paper rounded-[2px] px-3.5 py-2.5 border border-hairline">
+                <Info size={14} className="text-signal shrink-0 mt-0.5" aria-hidden="true" />
+                <span>
+                  Sequencing is configured per batch. Submit separate batches to mix sequential and independent tasks.
+                </span>
               </div>
 
               {/* Task rows */}
@@ -338,27 +333,22 @@ function TaskBuilderRow({
   });
 
   return (
-    <div className="rounded-[var(--radius)] border border-border bg-bg-primary p-4">
+    <div className="rounded-[2px] border border-hairline bg-paper p-4">
       <div className="flex items-start gap-3">
         {/* Task number */}
-        <span className="flex-shrink-0 w-6 h-6 rounded-full bg-bg-elevated text-text-muted text-xs flex items-center justify-center mt-0.5">
+        <span className="shrink-0 w-6 h-6 rounded-[2px] border border-hairline bg-surface font-display tabular-nums text-slate text-xs flex items-center justify-center mt-2">
           {index + 1}
         </span>
 
-        <div className="flex-1 space-y-3">
+        <div className="flex-1 space-y-3.5">
           {/* Title */}
-          <div>
-            <input
-              type="text"
-              placeholder={`Task ${index + 1} title`}
-              {...register(`tasks.${index}.title`)}
-            />
-            {errors?.tasks?.[index]?.title && (
-              <p className="mt-1 text-xs text-danger">
-                {errors.tasks[index].title.message}
-              </p>
-            )}
-          </div>
+          <FloatingInput
+            type="text"
+            surface="paper"
+            label={`Task ${index + 1} title *`}
+            error={errors?.tasks?.[index]?.title?.message}
+            {...register(`tasks.${index}.title`)}
+          />
 
           {/* Description */}
           <Controller
@@ -410,16 +400,17 @@ function TaskBuilderRow({
               <div className="mt-2 ml-4 space-y-2 border-l-2 border-border pl-3">
                 {subtaskFields.map((sf, si) => (
                   <div key={sf.id} className="flex items-center gap-2">
-                    <input
+                    <FloatingInput
                       type="text"
-                      placeholder={`Subtask ${si + 1}`}
-                      className="text-sm"
+                      surface="paper"
+                      label={`Subtask ${si + 1}`}
+                      className="text-sm !min-h-[40px] !py-2"
                       {...register(`tasks.${index}.subtasks.${si}.title`)}
                     />
                     <button
                       type="button"
                       onClick={() => removeSubtask(si)}
-                      className="btn btn-icon btn-ghost p-1 text-text-muted hover:text-danger"
+                      className="btn btn-icon btn-ghost p-1 text-slate hover:text-status-danger shrink-0"
                     >
                       <Trash2 size={12} />
                     </button>

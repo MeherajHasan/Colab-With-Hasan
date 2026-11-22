@@ -17,6 +17,8 @@ import {
   ImageIcon,
 } from 'lucide-react';
 import { Avatar } from '@/components/ui/Avatar';
+import { PageHeader, FloatingInput } from '@/components/ui';
+import { PageTransition } from '@/components/layout/PageTransition';
 import { createClient } from '@/lib/supabase/client';
 import { changePassword } from '@/app/actions/auth';
 import {
@@ -52,20 +54,19 @@ const PREVIEW_MESSAGE = 'Preview mode: connect Supabase to save changes.';
 
 export function SettingsContent({ profile, preview = false }: SettingsContentProps) {
   return (
-    <div className="mx-auto max-w-3xl px-4 sm:px-6 lg:px-8 py-8">
-      <div className="mb-8">
-        <h1 className="text-2xl font-bold text-text-primary">Settings</h1>
-        <p className="text-sm text-text-secondary mt-1">
-          Manage how you appear to collaborators and keep your account secure.
-        </p>
-      </div>
+    <PageTransition className="mx-auto max-w-3xl px-4 sm:px-6 xl:px-10 py-8 sm:py-10">
+      <PageHeader
+        sectionLabel="Account preferences"
+        title="Profile & Security"
+        description="Manage how your name, affiliation, and portrait appear across manuscripts, and keep your credentials secure."
+      />
 
       <div className="space-y-6">
         <AvatarSection profile={profile} preview={preview} />
         <ProfileSection profile={profile} preview={preview} />
         <PasswordSection preview={preview} />
       </div>
-    </div>
+    </PageTransition>
   );
 }
 
@@ -83,13 +84,15 @@ function SectionHeader({
   description: string;
 }) {
   return (
-    <div className="flex items-start gap-3 mb-5">
-      <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-sm)] bg-bg-elevated text-text-secondary border border-border">
+    <div className="flex items-start gap-3 mb-5 pb-4 border-b border-hairline">
+      <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-[2px] bg-paper text-signal border border-hairline">
         {icon}
       </div>
       <div>
-        <h2 className="text-base font-semibold text-text-primary leading-tight">{title}</h2>
-        <p className="text-sm text-text-secondary mt-0.5">{description}</p>
+        <h2 className="font-display text-base font-semibold text-ink leading-tight">
+          {title}
+        </h2>
+        <p className="font-serif text-sm text-slate mt-0.5">{description}</p>
       </div>
     </div>
   );
@@ -102,25 +105,20 @@ function Notice({ status }: { status: Status }) {
     <div
       role={isError ? 'alert' : 'status'}
       aria-live="polite"
-      className={`flex items-start gap-2 rounded-[var(--radius)] border px-4 py-3 text-sm ${
+      className={`flex items-start gap-2 rounded-[2px] border px-3.5 py-2.5 font-display text-xs sm:text-sm ${
         isError
-          ? 'bg-danger/10 border-danger/20 text-danger'
-          : 'bg-success/10 border-success/20 text-success'
+          ? 'bg-status-danger-bg border-status-danger/30 text-status-danger'
+          : 'bg-status-published-bg border-status-published/30 text-status-published'
       }`}
     >
       {isError ? (
-        <AlertCircle size={16} className="mt-0.5 shrink-0" />
+        <AlertCircle size={15} className="mt-0.5 shrink-0" />
       ) : (
-        <CheckCircle size={16} className="mt-0.5 shrink-0" />
+        <CheckCircle size={15} className="mt-0.5 shrink-0" />
       )}
       <span>{status.message}</span>
     </div>
   );
-}
-
-function FieldError({ message }: { message?: string }) {
-  if (!message) return null;
-  return <p className="mt-1 text-xs text-danger">{message}</p>;
 }
 
 function formatBytes(bytes: number): string {
@@ -398,67 +396,56 @@ function ProfileSection({ profile, preview }: { profile: SettingsProfile; previe
         description="Your name and affiliation as collaborators see them."
       />
 
-      <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4" noValidate>
-        <div>
-          <label htmlFor="settings-email" className="block text-sm font-medium text-text-secondary mb-1.5">
-            Email
-          </label>
-          <input
-            id="settings-email"
-            type="email"
-            value={profile.email}
-            readOnly
-            disabled
-            className="opacity-70 cursor-not-allowed"
-          />
-          <p className="mt-1 text-xs text-text-muted">
-            {profile.is_owner
+      <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-5" noValidate>
+        <FloatingInput
+          id="settings-email"
+          type="email"
+          label="Email address"
+          value={profile.email}
+          readOnly
+          disabled
+          hint={
+            profile.is_owner
               ? 'Your sign-in email can’t be changed here.'
-              : 'Ask Hasan (the admin) if your email needs to change.'}
-          </p>
-        </div>
+              : 'Ask Hasan (the admin) if your email needs to change.'
+          }
+        />
 
-        <div>
-          <div className="flex items-baseline justify-between mb-1.5">
-            <label htmlFor="settings-name" className="block text-sm font-medium text-text-secondary">
-              Display name
-            </label>
-            <span className={`text-xs ${nameLength > NAME_MAX ? 'text-danger' : 'text-text-muted'}`}>
+        <FloatingInput
+          id="settings-name"
+          type="text"
+          label="Display name"
+          autoComplete="name"
+          error={errors.displayName?.message}
+          trailing={
+            <span
+              className={`font-display tabular-nums text-[11px] ${
+                nameLength > NAME_MAX ? 'text-status-danger' : 'text-slate'
+              }`}
+            >
               {nameLength}/{NAME_MAX}
             </span>
-          </div>
-          <input
-            id="settings-name"
-            type="text"
-            autoComplete="name"
-            placeholder="Your name"
-            aria-invalid={!!errors.displayName}
-            {...form.register('displayName')}
-          />
-          <FieldError message={errors.displayName?.message} />
-        </div>
+          }
+          {...form.register('displayName')}
+        />
 
-        <div>
-          <div className="flex items-baseline justify-between mb-1.5">
-            <label htmlFor="settings-affiliation" className="block text-sm font-medium text-text-secondary">
-              Affiliation <span className="font-normal text-text-muted">(optional)</span>
-            </label>
+        <FloatingInput
+          id="settings-affiliation"
+          type="text"
+          label="Affiliation (optional)"
+          autoComplete="organization"
+          error={errors.affiliation?.message}
+          trailing={
             <span
-              className={`text-xs ${affiliationLength > AFFILIATION_MAX ? 'text-danger' : 'text-text-muted'}`}
+              className={`font-display tabular-nums text-[11px] ${
+                affiliationLength > AFFILIATION_MAX ? 'text-status-danger' : 'text-slate'
+              }`}
             >
               {affiliationLength}/{AFFILIATION_MAX}
             </span>
-          </div>
-          <input
-            id="settings-affiliation"
-            type="text"
-            autoComplete="organization"
-            placeholder="e.g. AIUB or Samsung R&D Institute Bangladesh"
-            aria-invalid={!!errors.affiliation}
-            {...form.register('affiliation')}
-          />
-          <FieldError message={errors.affiliation?.message} />
-        </div>
+          }
+          {...form.register('affiliation')}
+        />
 
         <Notice status={status} />
 
@@ -467,7 +454,7 @@ function ProfileSection({ profile, preview }: { profile: SettingsProfile; previe
             {isSubmitting ? (
               <>
                 <Loader2 size={16} className="animate-spin" />
-                Saving…
+                <span>Saving…</span>
               </>
             ) : (
               'Save profile'
@@ -550,61 +537,47 @@ function PasswordSection({ preview }: { preview: boolean }) {
         description="Enter your current password to confirm it's you."
       />
 
-      <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4" noValidate>
-        <div>
-          <label htmlFor="current-password" className="block text-sm font-medium text-text-secondary mb-1.5">
-            Current password
-          </label>
-          <input
-            id="current-password"
-            type={inputType}
-            autoComplete="current-password"
-            aria-invalid={!!errors.currentPassword}
-            {...form.register('currentPassword')}
-          />
-          <FieldError message={errors.currentPassword?.message} />
-        </div>
+      <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-5" noValidate>
+        <FloatingInput
+          id="current-password"
+          type={inputType}
+          passwordToggle={!show}
+          label="Current password"
+          autoComplete="current-password"
+          error={errors.currentPassword?.message}
+          {...form.register('currentPassword')}
+        />
 
         <div className="grid gap-4 sm:grid-cols-2">
-          <div>
-            <label htmlFor="new-password" className="block text-sm font-medium text-text-secondary mb-1.5">
-              New password
-            </label>
-            <input
-              id="new-password"
-              type={inputType}
-              autoComplete="new-password"
-              placeholder="At least 8 characters"
-              aria-invalid={!!errors.newPassword}
-              {...form.register('newPassword')}
-            />
-            <FieldError message={errors.newPassword?.message} />
-          </div>
+          <FloatingInput
+            id="new-password"
+            type={inputType}
+            passwordToggle={!show}
+            label="New password (min 8 chars)"
+            autoComplete="new-password"
+            error={errors.newPassword?.message}
+            {...form.register('newPassword')}
+          />
 
-          <div>
-            <label htmlFor="confirm-password" className="block text-sm font-medium text-text-secondary mb-1.5">
-              Confirm new password
-            </label>
-            <input
-              id="confirm-password"
-              type={inputType}
-              autoComplete="new-password"
-              placeholder="Re-enter the new password"
-              aria-invalid={!!errors.confirmPassword}
-              {...form.register('confirmPassword')}
-            />
-            <FieldError message={errors.confirmPassword?.message} />
-          </div>
+          <FloatingInput
+            id="confirm-password"
+            type={inputType}
+            passwordToggle={!show}
+            label="Confirm new password"
+            autoComplete="new-password"
+            error={errors.confirmPassword?.message}
+            {...form.register('confirmPassword')}
+          />
         </div>
 
         <button
           type="button"
           onClick={() => setShow((s) => !s)}
-          className="inline-flex items-center gap-1.5 text-xs text-text-muted hover:text-text-primary transition-colors"
+          className="inline-flex items-center gap-1.5 font-display text-xs text-slate hover:text-signal transition-colors"
           aria-pressed={show}
         >
           {show ? <EyeOff size={14} /> : <Eye size={14} />}
-          {show ? 'Hide passwords' : 'Show passwords'}
+          <span>{show ? 'Hide all passwords' : 'Show all passwords'}</span>
         </button>
 
         <Notice status={status} />
@@ -614,7 +587,7 @@ function PasswordSection({ preview }: { preview: boolean }) {
             {isSubmitting ? (
               <>
                 <Loader2 size={16} className="animate-spin" />
-                Changing password…
+                <span>Changing password…</span>
               </>
             ) : (
               'Change password'

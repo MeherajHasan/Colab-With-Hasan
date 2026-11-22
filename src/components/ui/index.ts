@@ -7,3 +7,6 @@ export { CollaboratorBadge } from './CollaboratorBadge';
 export { SetupBanner } from './SetupBanner';
 export { FormattedText } from './FormattedText';
 export { RichTextarea } from './RichTextarea';
+export { PageHeader } from './PageHeader';
+export type { StatCardItem } from './PageHeader';
+export { FloatingInput, FloatingSelect, BorderTrace } from './FloatingField';

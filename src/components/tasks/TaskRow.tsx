@@ -152,28 +152,28 @@ export function TaskRow({
         onDragLeave={(e) => onDragLeave?.(e, task)}
         onDrop={(e) => onDrop?.(e, task)}
         onDragEnd={onDragEnd}
-        className={`group relative flex items-center gap-2.5 px-3 py-2 rounded-[var(--radius)] transition-all ${
+        className={`group relative flex items-center gap-2.5 px-3 py-2.5 rounded-[2px] border border-transparent transition-all ${
           isDragging
-            ? 'opacity-30 scale-[0.99] border-dashed border border-accent/40 bg-accent/5'
+            ? 'opacity-30 scale-[0.99] border-dashed border-signal/60 bg-signal-dim/40'
             : ''
         } ${
           isLocked
-            ? 'opacity-60 border-l-2 border-warning/50'
-            : 'hover:bg-bg-elevated/50'
-        } ${isSubtask ? 'ml-8' : ''}`}
+            ? 'opacity-65 border-l-2 border-l-status-pending/60'
+            : 'hover:bg-glow-surface hover:border-hairline'
+        } ${isSubtask ? 'ml-6 sm:ml-8' : ''}`}
       >
         {/* Drop target indicator lines */}
         {dragOverIndicator === 'top' && (
-          <div className="absolute top-0 left-0 right-0 h-0.5 bg-accent rounded-full z-10 shadow-[0_0_8px_rgba(99,102,241,0.8)] pointer-events-none" />
+          <div className="absolute top-0 left-0 right-0 h-[2px] bg-signal z-10 shadow-[0_0_8px_var(--glow-outer)] pointer-events-none" />
         )}
         {dragOverIndicator === 'bottom' && (
-          <div className="absolute bottom-0 left-0 right-0 h-0.5 bg-accent rounded-full z-10 shadow-[0_0_8px_rgba(99,102,241,0.8)] pointer-events-none" />
+          <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-signal z-10 shadow-[0_0_8px_var(--glow-outer)] pointer-events-none" />
         )}
 
         {/* Drag handle (Owner only, top-level tasks) */}
         {isOwner && !isSubtask && (
           <div
-            className="cursor-grab active:cursor-grabbing text-text-muted hover:text-text-primary p-0.5 -ml-1 transition-colors flex-shrink-0"
+            className="cursor-grab active:cursor-grabbing text-slate hover:text-ink p-0.5 -ml-1 transition-colors shrink-0"
             title="Drag to relocate or reorder task"
           >
             <GripVertical size={14} />
@@ -182,19 +182,20 @@ export function TaskRow({
 
         {/* Checkbox */}
         <button
+          type="button"
           onClick={(e) => {
             e.stopPropagation();
             handleToggle();
           }}
           disabled={isLocked || !canInteract || toggling}
-          className={`flex-shrink-0 w-5 h-5 rounded-[4px] border-2 flex items-center justify-center transition-all ${
+          className={`shrink-0 w-5 h-5 rounded-[2px] border flex items-center justify-center transition-all ${
             isLocked
-              ? 'border-border bg-bg-elevated cursor-not-allowed'
+              ? 'border-hairline bg-paper cursor-not-allowed'
               : isCompleted
-                ? 'border-success bg-success cursor-pointer'
+                ? 'border-status-published bg-status-published cursor-pointer'
                 : canInteract
-                  ? 'border-border hover:border-accent cursor-pointer'
-                  : 'border-border cursor-default'
+                  ? 'border-hairline bg-paper hover:border-signal cursor-pointer'
+                  : 'border-hairline cursor-default'
           }`}
           title={
             isLocked
@@ -206,15 +207,15 @@ export function TaskRow({
         >
           <AnimatePresence>
             {isLocked ? (
-              <Lock size={10} className="text-text-muted" />
+              <Lock size={10} className="text-slate" />
             ) : isCompleted ? (
               <motion.div
                 initial={{ scale: 0, opacity: 0 }}
                 animate={{ scale: 1, opacity: 1 }}
                 exit={{ scale: 0, opacity: 0 }}
-                transition={{ duration: 0.15 }}
+                transition={{ duration: 0.14 }}
               >
-                <Check size={12} className="text-white" />
+                <Check size={12} className="text-paper" />
               </motion.div>
             ) : null}
           </AnimatePresence>
@@ -226,12 +227,12 @@ export function TaskRow({
           onClick={onClick}
         >
           <span
-            className={`text-sm ${
+            className={`font-display text-sm ${
               isCompleted
-                ? 'text-text-muted line-through'
+                ? 'text-slate line-through'
                 : isLocked
-                  ? 'text-text-muted'
-                  : 'text-text-primary'
+                  ? 'text-slate'
+                  : 'text-ink'
             }`}
           >
             {task.title}
@@ -241,8 +242,8 @@ export function TaskRow({
           {task.completed_by &&
             task.completed_by !== task.assigned_to &&
             task.completed_by === projectOwner && (
-              <span className="ml-2 text-[10px] text-text-muted bg-bg-elevated px-1.5 py-0.5 rounded-full">
-                by Owner
+              <span className="ml-2 font-display text-[10px] text-slate bg-paper border border-hairline px-1.5 py-0.5 rounded-[2px]">
+                by Principal
               </span>
             )}
 
@@ -267,10 +268,10 @@ export function TaskRow({
                 ? 'Sequential task (locked until prior tasks complete). Click to make non-sequential.'
                 : 'Non-sequential task (independent). Click to make sequential.'
             }
-            className={`flex-shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium transition-all ${
+            className={`shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-[2px] font-display text-[11px] font-medium transition-all ${
               task.is_sequential
-                ? 'bg-accent/15 text-accent hover:bg-accent/25 border border-accent/30'
-                : 'text-text-muted hover:text-text-primary hover:bg-bg-elevated opacity-70 group-hover:opacity-100 border border-border/50'
+                ? 'bg-signal-dim text-signal hover:border-signal border border-signal/35'
+                : 'text-slate hover:text-ink hover:bg-paper opacity-75 group-hover:opacity-100 border border-hairline'
             }`}
           >
             {task.is_sequential ? (
@@ -281,14 +282,14 @@ export function TaskRow({
             ) : (
               <>
                 <Unlink2 size={11} />
-                <span className="hidden sm:inline">Non-seq</span>
+                <span className="hidden sm:inline">Independent</span>
               </>
             )}
           </button>
         ) : task.is_sequential ? (
           <span
             title="Sequential task: prior tasks must be completed first"
-            className="flex-shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium bg-accent/10 text-accent border border-accent/20"
+            className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-[2px] font-display text-[11px] font-medium bg-signal-dim text-signal border border-signal/30"
           >
             <Link2 size={11} />
             <span className="hidden sm:inline">Sequential</span>
@@ -298,11 +299,12 @@ export function TaskRow({
         {/* Comment count */}
         {commentCount > 0 && (
           <button
+            type="button"
             onClick={onClick}
-            className="flex items-center gap-1 text-text-muted hover:text-text-secondary transition-colors"
+            className="flex items-center gap-1 text-slate hover:text-signal transition-colors"
           >
             <MessageSquare size={14} />
-            <span className="text-xs">{commentCount}</span>
+            <span className="font-display tabular-nums text-xs">{commentCount}</span>
           </button>
         )}
 

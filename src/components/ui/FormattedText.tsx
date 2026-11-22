@@ -29,11 +29,11 @@ export function FormattedText({ content, className = '' }: FormattedTextProps) {
   const blocks = parseBlocks(content);
 
   return (
-    <div className={`space-y-2.5 text-sm leading-relaxed text-text-secondary ${className}`}>
+    <div className={`font-serif space-y-2.5 text-sm leading-relaxed text-slate text-left sm:text-justify ${className}`}>
       {blocks.map((block, bIdx) => {
         if (block.type === 'ul') {
           return (
-            <ul key={bIdx} className="list-disc pl-5 space-y-1 my-1.5 text-text-secondary">
+            <ul key={bIdx} className="list-disc pl-5 space-y-1 my-1.5 text-slate">
               {block.items?.map((item, iIdx) => (
                 <li key={iIdx} className="leading-relaxed">
                   {renderInlineNodes(parseInline(item))}
@@ -45,7 +45,7 @@ export function FormattedText({ content, className = '' }: FormattedTextProps) {
 
         if (block.type === 'ol') {
           return (
-            <ol key={bIdx} className="list-decimal pl-5 space-y-1 my-1.5 text-text-secondary">
+            <ol key={bIdx} className="list-decimal pl-5 space-y-1 my-1.5 text-slate">
               {block.items?.map((item, iIdx) => (
                 <li key={iIdx} className="leading-relaxed">
                   {renderInlineNodes(parseInline(item))}
@@ -59,17 +59,17 @@ export function FormattedText({ content, className = '' }: FormattedTextProps) {
           return (
             <div
               key={bIdx}
-              className="my-3 overflow-x-auto rounded-[var(--radius)] border border-border bg-bg-secondary/40 shadow-sm"
+              className="my-3 overflow-x-auto rounded-[2px] border border-hairline bg-paper"
             >
-              <table className="w-full text-left text-xs sm:text-sm border-collapse">
-                <thead className="bg-bg-elevated/80 text-text-primary border-b border-border">
+              <table className="w-full text-left text-xs sm:text-sm border-collapse font-display">
+                <thead className="bg-surface text-ink border-b border-hairline">
                   <tr>
                     {block.headers?.map((h, hIdx) => {
                       const align = block.alignments?.[hIdx] || 'left';
                       return (
                         <th
                           key={hIdx}
-                          className={`py-2 px-3 font-semibold border-r border-border/40 last:border-r-0 ${
+                          className={`py-2 px-3 font-semibold border-r border-hairline last:border-r-0 ${
                             align === 'center'
                               ? 'text-center'
                               : align === 'right'
@@ -83,18 +83,18 @@ export function FormattedText({ content, className = '' }: FormattedTextProps) {
                     })}
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-border/30">
+                <tbody className="divide-y divide-hairline">
                   {block.rows?.map((row, rIdx) => (
                     <tr
                       key={rIdx}
-                      className="hover:bg-bg-elevated/30 transition-colors odd:bg-transparent even:bg-bg-elevated/15"
+                      className="hover:bg-glow-surface transition-colors"
                     >
                       {row.map((cell, cIdx) => {
                         const align = block.alignments?.[cIdx] || 'left';
                         return (
                           <td
                             key={cIdx}
-                            className={`py-2 px-3 border-r border-border/40 last:border-r-0 text-text-secondary ${
+                            className={`py-2 px-3 border-r border-hairline last:border-r-0 text-slate font-serif ${
                               align === 'center'
                                 ? 'text-center'
                                 : align === 'right'

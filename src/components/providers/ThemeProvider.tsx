@@ -7,13 +7,14 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   return (
     <NextThemesProvider
       attribute="class"
-      defaultTheme="system"
-      enableSystem
+      defaultTheme="dark"
+      enableSystem={false}
+      disableTransitionOnChange
       value={{
         dark: 'dark',
         light: 'light',
       }}
-      storageKey="task-app-theme"
+      storageKey="colab-portal-theme"
     >
       {children}
     </NextThemesProvider>

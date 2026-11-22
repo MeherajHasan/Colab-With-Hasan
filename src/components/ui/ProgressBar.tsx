@@ -14,7 +14,7 @@ export function ProgressBar({
   const percentage = max > 0 ? Math.round((value / max) * 100) : 0;
 
   return (
-    <div className={`flex items-center gap-2 ${className}`}>
+    <div className={`flex items-center gap-2.5 ${className}`}>
       <div className="progress-track flex-1">
         <div
           className="progress-fill"
@@ -27,7 +27,7 @@ export function ProgressBar({
         />
       </div>
       {showLabel && (
-        <span className="text-xs text-text-muted whitespace-nowrap">
+        <span className="font-display tabular-nums text-xs text-slate whitespace-nowrap">
           {value}/{max}
         </span>
       )}

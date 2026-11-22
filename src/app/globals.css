@@ -1,92 +1,202 @@
 @import "tailwindcss";
 
-/* Tailwind v4 shows the normal arrow over buttons; show the hand (pointer) on every
-   clickable button instead, like links. In the base layer so utilities can still override. */
-@layer base {
-  button:not(:disabled),
-  [role="button"]:not([aria-disabled="true"]) {
-    cursor: pointer;
-  }
-}
-
 /* ============================================================
-   DESIGN TOKENS — from design-guide.md
-   Dark mode is the default; light mode activates via .light class
+   DESIGN TOKENS — Collaborator Portal (Distinct Sibling Identity)
+   Dark Mode (.dark): Deep Midnight Navy + Soothing Clinical Cerulean
+   Light Mode (.light / :root): Cool Mist Slate-Blue + Deep Cerulean
    ============================================================ */
 
 :root,
-.dark {
-  --bg-primary: #111417;
-  --bg-secondary: #1a1e22;
-  --bg-elevated: #21262b;
-  --border: #2a2f34;
-  --text-primary: #f2f2f2;
-  --text-secondary: #a3a9ad;
-  --text-muted: #6b7176;
-  --accent: #4f8cff;
-  --success: #3fb87f;
-  --warning: #e0a63e;
-  --danger: #e05c5c;
+.light {
+  --paper: #E9EFF6;
+  --surface: #F4F8FC;
+  --glow-surface: #FFFFFF;
+  --ink: #102033;
+  --slate: #4D627A;
+  --hairline: #CAD6E5;
 
-  /* Derived tokens */
-  --radius: 10px;
-  --radius-sm: 6px;
-  --radius-lg: 14px;
-  --transition-fast: 150ms ease;
-  --transition-normal: 200ms ease;
-  --transition-slow: 250ms ease;
+  --signal: #1D6FA5;
+  --signal-solid: #1D6FA5;
+  --signal-dim: rgba(29, 111, 165, 0.12);
+
+  --nav-beam-top: rgba(29, 111, 165, 0.24);
+  --nav-beam-mid: rgba(29, 111, 165, 0.08);
+
+  --glow-border: #1D6FA5;
+  --glow-ring: rgba(29, 111, 165, 0.36);
+  --glow-outer: rgba(29, 111, 165, 0.24);
+  --glow-inner: rgba(29, 111, 165, 0.11);
+
+  /* Scholarly status accents (Light) */
+  --status-published: #047857;
+  --status-published-bg: #D1FAE5;
+  --status-active: #0F766E;
+  --status-active-bg: #CCFBF1;
+  --status-pending: #A16207;
+  --status-pending-bg: #FEF3C7;
+  --status-danger: #B91C1C;
+  --status-danger-bg: #FEE2E2;
+
+  /* Backward-compatible semantic aliases */
+  --bg-primary: var(--paper);
+  --bg-secondary: var(--surface);
+  --bg-elevated: var(--glow-surface);
+  --bg-tertiary: var(--paper);
+  --bg-card: var(--surface);
+  --border: var(--hairline);
+  --text-primary: var(--ink);
+  --text-secondary: var(--slate);
+  --text-muted: var(--slate);
+  --accent: var(--signal);
+  --success: var(--status-published);
+  --warning: var(--status-pending);
+  --danger: var(--status-danger);
+
+  /* Architectural geometry */
+  --radius: 2px;
+  --radius-sm: 2px;
+  --radius-lg: 2px;
+  --transition-fast: 160ms cubic-bezier(0.22, 1, 0.36, 1);
+  --transition-normal: 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.light {
-  --bg-primary: #ffffff;
-  --bg-secondary: #f7f8f9;
-  --bg-elevated: #ffffff;
-  --border: #e4e6e8;
-  --text-primary: #14171a;
-  --text-secondary: #52585d;
-  --text-muted: #8a9096;
-  --accent: #2f6fe0;
-  --success: #2f9e63;
-  --warning: #b8791f;
-  --danger: #c94444;
+.dark {
+  --paper: #0B1220;
+  --surface: #111B2E;
+  --glow-surface: #16243D;
+  --ink: #EAF0F8;
+  --slate: #8A9BB5;
+  --hairline: #1E2E47;
+
+  --signal: #5CAEEB;
+  --signal-solid: #2674B8;
+  --signal-dim: rgba(92, 174, 235, 0.14);
+
+  --nav-beam-top: rgba(92, 174, 235, 0.36);
+  --nav-beam-mid: rgba(92, 174, 235, 0.11);
+
+  --glow-border: #5CAEEB;
+  --glow-ring: rgba(92, 174, 235, 0.48);
+  --glow-outer: rgba(92, 174, 235, 0.32);
+  --glow-inner: rgba(92, 174, 235, 0.16);
+
+  /* Scholarly status accents (Dark) */
+  --status-published: #34D399;
+  --status-published-bg: rgba(52, 211, 153, 0.14);
+  --status-active: #5EEAD4;
+  --status-active-bg: rgba(94, 234, 212, 0.12);
+  --status-pending: #FBBF24;
+  --status-pending-bg: rgba(251, 191, 36, 0.14);
+  --status-danger: #F87171;
+  --status-danger-bg: rgba(248, 113, 113, 0.14);
+
+  /* Backward-compatible semantic aliases */
+  --bg-primary: var(--paper);
+  --bg-secondary: var(--surface);
+  --bg-elevated: var(--glow-surface);
+  --bg-tertiary: var(--paper);
+  --bg-card: var(--surface);
+  --border: var(--hairline);
+  --text-primary: var(--ink);
+  --text-secondary: var(--slate);
+  --text-muted: var(--slate);
+  --accent: var(--signal);
+  --success: var(--status-published);
+  --warning: var(--status-pending);
+  --danger: var(--status-danger);
 }
 
 /* ============================================================
-   TAILWIND THEME INLINE — expose CSS vars to Tailwind utilities
+   TAILWIND v4 THEME INLINE — expose CSS custom properties
    ============================================================ */
 
 @theme inline {
-  --color-bg-primary: var(--bg-primary);
-  --color-bg-secondary: var(--bg-secondary);
-  --color-bg-elevated: var(--bg-elevated);
-  --color-border: var(--border);
-  --color-text-primary: var(--text-primary);
-  --color-text-secondary: var(--text-secondary);
-  --color-text-muted: var(--text-muted);
-  --color-accent: var(--accent);
-  --color-success: var(--success);
-  --color-warning: var(--warning);
-  --color-danger: var(--danger);
+  /* Core palette */
+  --color-paper: var(--paper);
+  --color-surface: var(--surface);
+  --color-glow-surface: var(--glow-surface);
+  --color-ink: var(--ink);
+  --color-slate: var(--slate);
+  --color-hairline: var(--hairline);
+  --color-signal: var(--signal);
+  --color-signal-solid: var(--signal-solid);
+  --color-signal-dim: var(--signal-dim);
 
-  --font-sans: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  /* Status tokens */
+  --color-status-published: var(--status-published);
+  --color-status-published-bg: var(--status-published-bg);
+  --color-status-active: var(--status-active);
+  --color-status-active-bg: var(--status-active-bg);
+  --color-status-pending: var(--status-pending);
+  --color-status-pending-bg: var(--status-pending-bg);
+  --color-status-danger: var(--status-danger);
+  --color-status-danger-bg: var(--status-danger-bg);
+
+  /* Legacy aliases */
+  --color-bg-primary: var(--paper);
+  --color-bg-secondary: var(--surface);
+  --color-bg-elevated: var(--glow-surface);
+  --color-bg-tertiary: var(--paper);
+  --color-bg-card: var(--surface);
+  --color-border: var(--hairline);
+  --color-text-primary: var(--ink);
+  --color-text-secondary: var(--slate);
+  --color-text-muted: var(--slate);
+  --color-accent: var(--signal);
+  --color-success: var(--status-published);
+  --color-warning: var(--status-pending);
+  --color-danger: var(--status-danger);
+
+  /* Typography */
+  --font-display: var(--font-space-grotesk), "Space Grotesk", system-ui, -apple-system, sans-serif;
+  --font-serif: var(--font-source-serif-4), "Source Serif 4", Georgia, Cambria, serif;
+  --font-sans: var(--font-space-grotesk), "Space Grotesk", system-ui, -apple-system, sans-serif;
 }
 
 /* ============================================================
-   BASE STYLES
+   BASE LAYER — strict cursor, typography, focus, scrollbars
    ============================================================ */
 
-body {
-  background-color: var(--bg-primary);
-  color: var(--text-primary);
-  font-family: var(--font-sans);
-  line-height: 1.6;
-  transition: background-color var(--transition-normal), color var(--transition-normal);
+@layer base {
+  html {
+    background-color: var(--paper);
+    color: var(--ink);
+  }
+
+  body {
+    background-color: var(--paper);
+    color: var(--ink);
+    font-family: var(--font-serif);
+    line-height: 1.6;
+    overflow-x: clip;
+  }
+
+  h1, h2, h3, h4, h5, h6, button, nav, th, label {
+    font-family: var(--font-display);
+  }
+
+  a[href],
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]),
+  [role="tab"]:not([aria-disabled="true"]),
+  select:not(:disabled) {
+    cursor: pointer;
+  }
+
+  button:disabled,
+  [aria-disabled="true"] {
+    cursor: not-allowed;
+  }
 }
 
-/* ============================================================
-   SCROLLBAR (subtle, matching the theme)
-   ============================================================ */
+/* Focus-visible outline — crisp 2px signal on every interactive control */
+*:focus-visible {
+  outline: 2px solid var(--signal);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
 
+/* Subtle architectural scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -97,26 +207,16 @@ body {
 }
 
 ::-webkit-scrollbar-thumb {
-  background-color: var(--border);
-  border-radius: 3px;
+  background-color: var(--hairline);
+  border-radius: 2px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background-color: var(--text-muted);
+  background-color: var(--slate);
 }
 
 /* ============================================================
-   FOCUS STYLES
-   ============================================================ */
-
-*:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-  border-radius: var(--radius-sm);
-}
-
-/* ============================================================
-   FORM INPUTS (shared base)
+   FORM INPUTS — crisp 1px hairline, 2px radius
    ============================================================ */
 
 input[type="text"],
@@ -124,17 +224,23 @@ input[type="email"],
 input[type="password"],
 input[type="url"],
 input[type="number"],
+input[type="search"],
 textarea,
 select {
-  background-color: var(--bg-secondary);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  color: var(--text-primary);
+  background-color: var(--paper);
+  border: 1px solid var(--hairline);
+  border-radius: 2px;
+  color: var(--ink);
+  font-family: var(--font-display);
   padding: 0.625rem 0.875rem;
   font-size: 0.9375rem;
-  line-height: 1.5;
-  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
+  line-height: 1.45;
+  transition: border-color var(--transition-fast), background-color var(--transition-fast), box-shadow var(--transition-fast);
   width: 100%;
+}
+
+textarea {
+  font-family: var(--font-serif);
 }
 
 input[type="text"]:focus,
@@ -142,189 +248,567 @@ input[type="email"]:focus,
 input[type="password"]:focus,
 input[type="url"]:focus,
 input[type="number"]:focus,
+input[type="search"]:focus,
 textarea:focus,
 select:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent);
+  border-color: var(--signal);
+  background-color: var(--glow-surface);
+  box-shadow: 0 0 0 1px var(--glow-ring);
   outline: none;
 }
 
 input::placeholder,
 textarea::placeholder {
-  color: var(--text-muted);
+  color: var(--slate);
+  opacity: 0.72;
+}
+
+input[type="checkbox"] {
+  accent-color: var(--signal-solid);
+  cursor: pointer;
 }
 
 /* ============================================================
-   STATUS BADGE COLORS (pill-shaped, subtle tint backgrounds)
+   ILLUMINATED SURFACES — flat at rest, signal halo on hover/focus
+   ============================================================ */
+
+.card {
+  background-color: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: 2px;
+  padding: 1.25rem;
+  transition:
+    border-color var(--transition-normal),
+    background-color var(--transition-normal),
+    box-shadow var(--transition-normal),
+    transform var(--transition-normal);
+}
+
+.card-interactive {
+  background-color: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: 2px;
+  padding: 1.25rem;
+  cursor: pointer;
+  transition:
+    border-color var(--transition-normal),
+    background-color var(--transition-normal),
+    box-shadow var(--transition-normal),
+    transform var(--transition-normal);
+}
+
+.card-interactive:hover,
+.card-interactive:focus-visible {
+  border-color: var(--glow-border);
+  background-color: var(--glow-surface);
+  transform: translateY(-2px);
+  box-shadow:
+    0 0 0 1px var(--glow-ring),
+    0 0 28px 0px var(--glow-outer),
+    0 8px 26px -8px var(--glow-outer),
+    inset 0 0 24px -6px var(--glow-inner);
+}
+
+.stat-card {
+  transition:
+    border-color var(--transition-normal),
+    background-color var(--transition-normal),
+    box-shadow var(--transition-normal),
+    transform var(--transition-normal);
+}
+
+.stat-card:hover {
+  border-color: var(--glow-border);
+  background-color: var(--glow-surface);
+  transform: translateY(-2px);
+  box-shadow:
+    0 0 0 1px var(--glow-ring),
+    0 0 28px 0px var(--glow-outer),
+    0 8px 26px -8px var(--glow-outer),
+    inset 0 0 24px -6px var(--glow-inner);
+}
+
+/* ============================================================
+   NAVBAR SPOTLIGHT CONE — signature gliding top-lamp effect
+   ============================================================ */
+
+.nav-spotlight-cone {
+  clip-path: polygon(24% 0%, 76% 0%, 100% 100%, 0% 100%);
+  background: linear-gradient(
+    180deg,
+    var(--nav-beam-top) 0%,
+    var(--nav-beam-mid) 52%,
+    transparent 100%
+  );
+}
+
+.nav-lamp-bar {
+  background-color: var(--signal);
+  box-shadow: 0 2px 12px 1px var(--glow-outer);
+}
+
+/* ============================================================
+   FLOATING-LABEL INPUTS — smooth border-notched label lift
+   ============================================================ */
+
+.floating-field {
+  position: relative;
+  --field-outer-bg: var(--surface);
+  --field-inner-bg: var(--paper);
+}
+
+.floating-field[data-surface="paper"] {
+  --field-outer-bg: var(--paper);
+  --field-inner-bg: var(--surface);
+}
+
+.floating-input {
+  background-color: var(--field-inner-bg);
+  border: 1px solid var(--hairline);
+  border-radius: 2px;
+  color: var(--ink);
+  font-family: var(--font-display);
+  padding: 0.72rem 0.875rem;
+  font-size: 0.9375rem;
+  line-height: 1.4;
+  width: 100%;
+  min-height: 46px;
+  transition:
+    border-color var(--transition-fast),
+    background-color var(--transition-fast),
+    box-shadow var(--transition-fast);
+}
+
+.floating-input:hover:not(:disabled):not(:focus) {
+  border-color: color-mix(in srgb, var(--signal) 45%, var(--hairline));
+}
+
+.floating-input:focus {
+  --field-inner-bg: var(--glow-surface);
+  background-color: var(--glow-surface);
+  border-color: var(--hairline);
+  box-shadow: 0 0 24px -4px var(--glow-outer);
+  transition:
+    background-color 300ms ease,
+    box-shadow 600ms cubic-bezier(0.22, 1, 0.36, 1) 650ms;
+  outline: none;
+}
+
+.floating-input:focus-visible {
+  outline: none;
+}
+
+/* Animated 4-edge clockwise perimeter border fill on focus */
+.floating-border-trace {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: 2px;
+  z-index: 1;
+}
+
+.floating-border-trace > span {
+  position: absolute;
+  background-color: var(--signal);
+  box-shadow: 0 0 10px var(--glow-outer);
+  will-change: transform;
+}
+
+.floating-border-trace .fbt-top {
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  transform-origin: left center;
+  transform: scaleX(0);
+  transition: transform 280ms linear 560ms;
+}
+
+.floating-border-trace .fbt-right {
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 2px;
+  transform-origin: center top;
+  transform: scaleY(0);
+  transition: transform 150ms linear 420ms;
+}
+
+.floating-border-trace .fbt-bottom {
+  bottom: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  transform-origin: right center;
+  transform: scaleX(0);
+  transition: transform 280ms linear 145ms;
+}
+
+.floating-border-trace .fbt-left {
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: 2px;
+  transform-origin: center bottom;
+  transform: scaleY(0);
+  transition: transform 150ms linear 0ms;
+}
+
+/* Forward clockwise perimeter sweep when focused (~1.42s continuous trace) */
+.floating-field:focus-within .floating-border-trace .fbt-top,
+.outline-trace-box:focus-within .floating-border-trace .fbt-top {
+  transform: scaleX(1);
+  transition: transform 460ms linear 0ms;
+}
+
+.floating-field:focus-within .floating-border-trace .fbt-right,
+.outline-trace-box:focus-within .floating-border-trace .fbt-right {
+  transform: scaleY(1);
+  transition: transform 260ms linear 450ms;
+}
+
+.floating-field:focus-within .floating-border-trace .fbt-bottom,
+.outline-trace-box:focus-within .floating-border-trace .fbt-bottom {
+  transform: scaleX(1);
+  transition: transform 460ms linear 700ms;
+}
+
+.floating-field:focus-within .floating-border-trace .fbt-left,
+.outline-trace-box:focus-within .floating-border-trace .fbt-left {
+  transform: scaleY(1);
+  transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1) 1150ms;
+}
+
+/* Error state tint for border trace */
+.floating-field[data-error="true"] .floating-border-trace > span {
+  background-color: var(--status-danger);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--status-danger) 50%, transparent);
+}
+
+.floating-label {
+  position: absolute;
+  z-index: 2;
+  left: 0.75rem;
+  top: 50%;
+  transform: translateY(-50%);
+  padding: 0 0.25rem;
+  font-family: var(--font-display);
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: var(--slate);
+  pointer-events: none;
+  line-height: 1.1;
+  max-width: calc(100% - 2.25rem);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transform-origin: left center;
+  transition:
+    top 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    font-size 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 180ms ease,
+    background 180ms ease;
+}
+
+/* Float upward cleanly onto the top border on focus, value, autofill, or explicit floated state */
+.floating-input:focus ~ .floating-label,
+.floating-input:not(:placeholder-shown) ~ .floating-label,
+.floating-input:-webkit-autofill ~ .floating-label,
+.floating-field[data-floated="true"] .floating-label {
+  top: 0;
+  transform: translateY(-50%);
+  font-size: 0.72rem;
+  padding: 0 0.35rem;
+  background: linear-gradient(
+    180deg,
+    var(--field-outer-bg) 48%,
+    var(--field-inner-bg) 52%
+  );
+}
+
+.floating-input:focus ~ .floating-label {
+  color: var(--signal);
+  background: linear-gradient(
+    180deg,
+    var(--field-outer-bg) 48%,
+    var(--glow-surface) 52%
+  );
+}
+
+/* ============================================================
+   BUTTONS — crisp architectural geometry + upward liquid sweep
+   ============================================================ */
+
+.btn {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-height: 42px;
+  padding: 0.55rem 1.05rem;
+  border-radius: 2px;
+  font-family: var(--font-display);
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.25;
+  cursor: pointer;
+  border: 1px solid var(--hairline);
+  white-space: nowrap;
+  transition:
+    border-color 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.btn::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  transform: translateY(104%);
+  transition: transform 300ms cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+}
+
+.btn:hover:not(:disabled)::before,
+.btn:focus-visible:not(:disabled)::before {
+  transform: translateY(0%);
+}
+
+.btn:active:not(:disabled) {
+  transform: translateY(0) scale(0.985);
+}
+
+.btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+  transform: none !important;
+  box-shadow: none !important;
+}
+
+.btn:disabled::before {
+  transform: translateY(104%) !important;
+}
+
+/* Primary button: crisp cerulean outline at rest -> sweeping solid cerulean fill upward on hover */
+.btn-primary {
+  background-color: var(--signal-dim);
+  border-color: var(--signal);
+  color: var(--signal);
+}
+
+.btn-primary::before {
+  background-color: var(--signal-solid);
+}
+
+.btn-primary:hover:not(:disabled),
+.btn-primary:focus-visible:not(:disabled) {
+  color: #FFFFFF;
+  border-color: var(--glow-border);
+  transform: translateY(-1px);
+  box-shadow:
+    0 0 0 1px var(--glow-ring),
+    0 0 24px 0px var(--glow-outer),
+    0 8px 22px -6px var(--glow-outer);
+}
+
+/* Secondary button: flat hairline at rest -> elevated glow-surface sweep + cerulean halo on hover */
+.btn-secondary {
+  background-color: var(--surface);
+  color: var(--ink);
+  border-color: var(--hairline);
+}
+
+.btn-secondary::before {
+  background-color: var(--glow-surface);
+}
+
+.btn-secondary:hover:not(:disabled),
+.btn-secondary:focus-visible:not(:disabled) {
+  transform: translateY(-1px);
+  border-color: var(--glow-border);
+  color: var(--ink);
+  box-shadow:
+    0 0 0 1px var(--glow-ring),
+    0 0 22px 0px var(--glow-outer),
+    0 6px 18px -6px var(--glow-outer),
+    inset 0 0 18px -6px var(--glow-inner);
+}
+
+/* Danger button: soft tint at rest -> crimson sweep upward on hover */
+.btn-danger {
+  background-color: var(--status-danger-bg);
+  color: var(--status-danger);
+  border-color: color-mix(in srgb, var(--status-danger) 40%, transparent);
+}
+
+.btn-danger::before {
+  background-color: var(--status-danger);
+}
+
+.btn-danger:hover:not(:disabled),
+.btn-danger:focus-visible:not(:disabled) {
+  color: #FFFFFF;
+  transform: translateY(-1px);
+  border-color: var(--status-danger);
+  box-shadow: 0 6px 18px -4px color-mix(in srgb, var(--status-danger) 50%, transparent);
+}
+
+/* Ghost button: transparent at rest -> clean surface sweep on hover */
+.btn-ghost {
+  background-color: transparent;
+  border-color: transparent;
+  color: var(--slate);
+}
+
+.btn-ghost::before {
+  background-color: var(--glow-surface);
+}
+
+.btn-ghost:hover:not(:disabled),
+.btn-ghost:focus-visible:not(:disabled) {
+  border-color: var(--hairline);
+  color: var(--ink);
+}
+
+.btn-sm {
+  min-height: 36px;
+  padding: 0.375rem 0.8rem;
+  font-size: 0.8125rem;
+}
+
+.btn-xs {
+  min-height: 30px;
+  padding: 0.25rem 0.55rem;
+  font-size: 0.75rem;
+}
+
+.btn-icon {
+  min-height: 40px;
+  min-width: 40px;
+  padding: 0.5rem;
+  border-radius: 2px;
+}
+
+/* ============================================================
+   STATUS & VENUE BADGES — crisp 2px architectural tags
    ============================================================ */
 
 .badge {
   display: inline-flex;
   align-items: center;
-  gap: 0.25rem;
-  padding: 0.125rem 0.625rem;
-  border-radius: 999px;
+  gap: 0.3rem;
+  padding: 0.15rem 0.5rem;
+  border-radius: 2px;
+  border: 1px solid transparent;
+  font-family: var(--font-display);
   font-size: 0.75rem;
   font-weight: 500;
-  letter-spacing: 0.02em;
-  line-height: 1.5;
+  line-height: 1.4;
   white-space: nowrap;
-}
-
-.badge-ongoing {
-  background-color: color-mix(in srgb, var(--text-secondary) 15%, transparent);
-  color: var(--text-secondary);
-}
-
-.badge-submitted {
-  background-color: color-mix(in srgb, var(--accent) 15%, transparent);
-  color: var(--accent);
-}
-
-.badge-accepted {
-  background-color: color-mix(in srgb, var(--success) 15%, transparent);
-  color: var(--success);
-}
-
-.badge-rejected {
-  background-color: color-mix(in srgb, var(--danger) 15%, transparent);
-  color: var(--danger);
-}
-
-.badge-revision {
-  background-color: color-mix(in srgb, var(--warning) 15%, transparent);
-  color: var(--warning);
 }
 
 .badge-published {
-  background-color: var(--success);
-  color: #ffffff;
+  background-color: var(--status-published-bg);
+  color: var(--status-published);
+  border-color: color-mix(in srgb, var(--status-published) 30%, transparent);
 }
 
-/* Venue badges */
+.badge-accepted {
+  background-color: var(--status-active-bg);
+  color: var(--status-active);
+  border-color: color-mix(in srgb, var(--status-active) 30%, transparent);
+}
+
+.badge-submitted,
+.badge-revision {
+  background-color: var(--status-pending-bg);
+  color: var(--status-pending);
+  border-color: color-mix(in srgb, var(--status-pending) 30%, transparent);
+}
+
+.badge-ongoing {
+  background-color: var(--paper);
+  color: var(--slate);
+  border-color: var(--hairline);
+}
+
+.badge-rejected {
+  background-color: var(--status-danger-bg);
+  color: var(--status-danger);
+  border-color: color-mix(in srgb, var(--status-danger) 30%, transparent);
+}
+
 .badge-venue {
-  background-color: color-mix(in srgb, var(--accent) 12%, transparent);
-  color: var(--accent);
+  background-color: var(--signal-dim);
+  color: var(--signal);
+  border-color: color-mix(in srgb, var(--signal) 30%, transparent);
 }
 
 /* ============================================================
-   SECTION LABELS (portfolio-style small caps headers)
+   SECTION LABELS — sentence-case editorial (no ALL-CAPS)
    ============================================================ */
 
 .section-label {
-  font-size: 0.6875rem;
-  font-weight: 600;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-family: var(--font-display);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--slate);
   margin-bottom: 0.75rem;
 }
 
-/* ============================================================
-   UTILITY: Card
-   ============================================================ */
-
-.card {
-  background-color: var(--bg-secondary);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 1.25rem;
-  transition: border-color var(--transition-fast);
-}
-
-.card:hover {
-  border-color: color-mix(in srgb, var(--border) 70%, var(--text-muted));
+.section-label::before {
+  content: "";
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  background-color: var(--signal);
+  flex-shrink: 0;
 }
 
 /* ============================================================
-   UTILITY: Button variants
-   ============================================================ */
-
-.btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.5rem;
-  padding: 0.5rem 1rem;
-  border-radius: var(--radius);
-  font-size: 0.875rem;
-  font-weight: 500;
-  line-height: 1.5;
-  cursor: pointer;
-  transition: all var(--transition-fast);
-  border: 1px solid transparent;
-  white-space: nowrap;
-}
-
-.btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.btn-primary {
-  background-color: var(--accent);
-  color: #ffffff;
-}
-
-.btn-primary:hover:not(:disabled) {
-  background-color: color-mix(in srgb, var(--accent) 85%, #000000);
-}
-
-.btn-secondary {
-  background-color: var(--bg-elevated);
-  color: var(--text-primary);
-  border-color: var(--border);
-}
-
-.btn-secondary:hover:not(:disabled) {
-  background-color: color-mix(in srgb, var(--bg-elevated) 80%, var(--text-muted));
-  border-color: color-mix(in srgb, var(--border) 70%, var(--text-muted));
-}
-
-.btn-danger {
-  background-color: color-mix(in srgb, var(--danger) 15%, transparent);
-  color: var(--danger);
-  border-color: color-mix(in srgb, var(--danger) 25%, transparent);
-}
-
-.btn-danger:hover:not(:disabled) {
-  background-color: color-mix(in srgb, var(--danger) 25%, transparent);
-}
-
-.btn-ghost {
-  background-color: transparent;
-  color: var(--text-secondary);
-}
-
-.btn-ghost:hover:not(:disabled) {
-  background-color: var(--bg-elevated);
-  color: var(--text-primary);
-}
-
-.btn-sm {
-  padding: 0.25rem 0.625rem;
-  font-size: 0.8125rem;
-}
-
-.btn-icon {
-  padding: 0.5rem;
-  border-radius: var(--radius);
-}
-
-/* ============================================================
-   PROGRESS BAR
+   PROGRESS BAR — crisp architectural track
    ============================================================ */
 
 .progress-track {
-  height: 5px;
-  background-color: var(--border);
-  border-radius: 999px;
+  height: 4px;
+  background-color: var(--hairline);
+  border-radius: 2px;
   overflow: hidden;
 }
 
 .progress-fill {
   height: 100%;
-  background-color: var(--accent);
-  border-radius: 999px;
+  background-color: var(--signal);
+  border-radius: 2px;
   transition: width var(--transition-normal);
+}
+
+/* ============================================================
+   REDUCED MOTION SUPPORT
+   ============================================================ */
+
+@media (prefers-reduced-motion: reduce) {
+  .card-interactive:hover,
+  .card-interactive:focus-visible,
+  .stat-card:hover,
+  .btn:hover {
+    transform: none !important;
+  }
+
+  .btn::before,
+  .floating-label,
+  .floating-border-trace > span {
+    transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
+  }
 }

@@ -259,13 +259,14 @@ export function ActivityFeed({
   }
 
   return (
-    <div className="card !p-0 overflow-hidden">
+    <div className="rounded-[2px] border border-hairline bg-surface overflow-hidden">
       {groups.map((group) => (
         <section key={group.label} aria-label={group.label}>
-          <h3 className="px-4 py-2 text-[11px] font-semibold uppercase tracking-wide text-text-muted bg-bg-elevated border-b border-border">
-            {group.label}
+          <h3 className="px-4 py-2 font-display text-xs font-medium text-slate bg-paper/70 border-b border-hairline flex items-center gap-2">
+            <span aria-hidden="true" className="w-1.5 h-1.5 bg-signal inline-block" />
+            <span>{group.label}</span>
           </h3>
-          <ul className="divide-y divide-border">
+          <ul className="divide-y divide-hairline">
             {group.items.map((entry) => {
               const { icon: Icon, className: iconClass } = ACTION_ICONS[entry.action] ?? FALLBACK_ICON;
               const name = entry.actor?.display_name || 'System';
@@ -274,17 +275,17 @@ export function ActivityFeed({
                 <>
                   <span className="relative mt-0.5 shrink-0">
                     <Avatar name={name} src={entry.actor?.avatar_url} size="md" />
-                    <span className="absolute -bottom-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full bg-bg-secondary border border-border">
+                    <span className="absolute -bottom-1 -right-1 flex h-4 w-4 items-center justify-center rounded-[2px] bg-surface border border-hairline">
                       <Icon size={10} className={iconClass} aria-hidden />
                     </span>
                   </span>
                   <span className="min-w-0 flex-1 text-sm leading-snug">
-                    <span className="font-medium text-text-primary">{name}</span>{' '}
-                    <span className="text-text-secondary break-words">{entry.summary}</span>
+                    <span className="font-display font-medium text-ink">{name}</span>{' '}
+                    <span className="font-serif text-slate break-words">{entry.summary}</span>
                     <time
                       dateTime={entry.created_at}
                       title={new Date(entry.created_at).toLocaleString()}
-                      className="block sm:inline sm:ml-1.5 text-xs text-text-muted"
+                      className="block sm:inline sm:ml-1.5 font-display tabular-nums text-xs text-slate"
                       suppressHydrationWarning
                     >
                       <span className="hidden sm:inline">· </span>
@@ -299,7 +300,7 @@ export function ActivityFeed({
                     <button
                       type="button"
                       onClick={() => onOpenTask?.(entry.task_id!)}
-                      className="flex w-full items-start gap-3 px-4 py-3 text-left transition-colors hover:bg-bg-elevated focus-visible:bg-bg-elevated focus-visible:outline-none"
+                      className="flex w-full items-start gap-3 px-4 py-3 text-left transition-colors hover:bg-glow-surface focus-visible:bg-glow-surface cursor-pointer"
                     >
                       {content}
                     </button>
@@ -314,10 +315,15 @@ export function ActivityFeed({
       ))}
 
       {(hasMore || error) && (
-        <div className="flex flex-col items-center gap-2 border-t border-border px-4 py-3">
-          {error && <p className="text-xs text-danger">{error}</p>}
+        <div className="flex flex-col items-center gap-2 border-t border-hairline px-4 py-3">
+          {error && <p className="font-display text-xs text-status-danger">{error}</p>}
           {hasMore && (
-            <button className="btn btn-secondary btn-sm" onClick={loadMore} disabled={loadingMore}>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={loadMore}
+              disabled={loadingMore}
+            >
               {loadingMore && <Loader2 size={14} className="animate-spin" />}
               {loadingMore ? 'Loading…' : 'Load more'}
             </button>

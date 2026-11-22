@@ -29,7 +29,6 @@ export function ConfirmDialog({
   variant = 'default',
   loading = false,
 }: ConfirmDialogProps) {
-  // Close on Escape
   const handleKeyDown = useCallback(
     (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -52,16 +51,15 @@ export function ConfirmDialog({
     variant === 'danger'
       ? 'btn btn-danger'
       : variant === 'warning'
-        ? 'btn bg-warning/15 text-warning border-warning/25 hover:bg-warning/25'
+        ? 'btn bg-status-pending-bg text-status-pending border-status-pending/40 hover:border-status-pending'
         : 'btn btn-primary';
 
   return (
     <AnimatePresence>
       {open && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          {/* Backdrop */}
           <motion.div
-            className="absolute inset-0 bg-black/50 backdrop-blur-sm"
+            className="absolute inset-0 bg-black/60 backdrop-blur-[2px]"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
@@ -69,48 +67,55 @@ export function ConfirmDialog({
             onClick={onClose}
           />
 
-          {/* Dialog */}
           <motion.div
-            className="relative w-full max-w-md bg-bg-secondary border border-border rounded-[var(--radius-lg)] p-6 shadow-xl"
-            initial={{ opacity: 0, scale: 0.95 }}
-            animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.95 }}
-            transition={{ duration: 0.15 }}
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="confirm-dialog-title"
+            className="relative w-full max-w-md bg-surface border border-hairline rounded-[2px] p-6 shadow-[0_18px_48px_-12px_rgba(0,0,0,0.55)]"
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 6 }}
+            transition={{ duration: 0.16 }}
           >
-            {/* Close button */}
             <button
-              className="absolute top-4 right-4 btn btn-icon btn-ghost"
+              type="button"
+              className="absolute top-3.5 right-3.5 btn btn-icon btn-ghost"
               onClick={onClose}
               aria-label="Close dialog"
             >
               <X size={16} />
             </button>
 
-            {/* Icon for danger/warning */}
             {variant !== 'default' && (
               <div
-                className={`mb-4 w-10 h-10 rounded-full flex items-center justify-center ${
+                className={`mb-4 w-9 h-9 rounded-[2px] border flex items-center justify-center ${
                   variant === 'danger'
-                    ? 'bg-danger/15 text-danger'
-                    : 'bg-warning/15 text-warning'
+                    ? 'bg-status-danger-bg text-status-danger border-status-danger/30'
+                    : 'bg-status-pending-bg text-status-pending border-status-pending/30'
                 }`}
               >
-                <AlertTriangle size={20} />
+                <AlertTriangle size={18} />
               </div>
             )}
 
-            <h3 className="text-lg font-semibold text-text-primary mb-1">
+            <h3
+              id="confirm-dialog-title"
+              className="font-display text-lg font-semibold text-ink pr-8 mb-1.5"
+            >
               {title}
             </h3>
 
             {description && (
-              <p className="text-sm text-text-secondary mb-4">{description}</p>
+              <p className="font-serif text-sm text-slate leading-relaxed mb-4">
+                {description}
+              </p>
             )}
 
             {children && <div className="mb-4">{children}</div>}
 
-            <div className="flex items-center justify-end gap-3 mt-6">
+            <div className="flex items-center justify-end gap-2.5 mt-6 pt-4 border-t border-hairline">
               <button
+                type="button"
                 className="btn btn-secondary"
                 onClick={onClose}
                 disabled={loading}
@@ -118,6 +123,7 @@ export function ConfirmDialog({
                 {cancelLabel}
               </button>
               <button
+                type="button"
                 className={confirmBtnClass}
                 onClick={onConfirm}
                 disabled={loading}

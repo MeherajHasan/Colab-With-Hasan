@@ -156,29 +156,29 @@ export function TaskList({
             onDrop={(e) => handleDropOnCard(e, assigneeId)}
             className={`card transition-all ${
               isTargetCard && !dragOverTaskId
-                ? 'ring-2 ring-accent/60 bg-accent/[0.02]'
+                ? 'border-signal bg-glow-surface ring-1 ring-signal/50'
                 : ''
             }`}
           >
             {/* Assignee header */}
-            <div className="flex items-center gap-2 mb-4 pb-3 border-b border-border/50">
+            <div className="flex items-center gap-2 mb-4 pb-3 border-b border-hairline">
               {!isUnassigned && member ? (
                 <>
                   <CollaboratorBadge name={member.display_name} src={member.avatar_url} size="sm" />
-                  <span className="text-sm font-medium text-text-primary">
+                  <span className="font-display text-sm font-semibold text-ink">
                     {member.display_name}
                   </span>
                   {member.is_owner && (
-                    <span className="badge badge-venue text-[10px]">Owner</span>
+                    <span className="badge badge-venue text-[10px]">Principal</span>
                   )}
                   {member.id === currentUser.id && (
-                    <span className="text-[11px] text-text-muted">(You)</span>
+                    <span className="font-display text-[11px] text-slate">(You)</span>
                   )}
                   {(isOwner || member.id === currentUser.id) && onOpenTaskBuilder && (
                     <button
                       type="button"
                       onClick={() => onOpenTaskBuilder(member.id)}
-                      className="btn btn-ghost btn-xs text-text-muted hover:text-accent ml-1"
+                      className="btn btn-ghost btn-xs text-slate hover:text-signal ml-1"
                       title={
                         member.id === currentUser.id
                           ? 'Add task for yourself'
@@ -186,16 +186,16 @@ export function TaskList({
                       }
                     >
                       <Plus size={12} />
-                      <span className="text-[11px]">Add Task</span>
+                      <span className="text-[11px]">Add task</span>
                     </button>
                   )}
                 </>
               ) : (
-                <span className="text-sm font-medium text-warning">
-                  Unassigned Tasks
+                <span className="font-display text-sm font-semibold text-status-pending">
+                  Unassigned tasks
                 </span>
               )}
-              <span className="text-xs text-text-muted ml-auto">
+              <span className="font-display tabular-nums text-xs text-slate ml-auto">
                 {assigneeTasks.filter((t) => t.status === 'completed').length}/
                 {assigneeTasks.length} done
               </span>
@@ -204,10 +204,10 @@ export function TaskList({
             {/* Task rows or empty placeholder */}
             {assigneeTasks.length === 0 ? (
               <div
-                className={`py-6 px-4 text-center rounded-[var(--radius)] border-2 border-dashed transition-all ${
+                className={`py-6 px-4 text-center rounded-[2px] border border-dashed transition-all ${
                   isTargetCard
-                    ? 'border-accent bg-accent/10 text-accent font-medium'
-                    : 'border-border/40 text-text-muted text-xs'
+                    ? 'border-signal bg-signal-dim text-signal font-display font-medium text-xs'
+                    : 'border-hairline text-slate font-serif text-xs'
                 }`}
               >
                 {isOwner ? (

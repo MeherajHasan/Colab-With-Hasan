@@ -1,10 +1,8 @@
 import { createClient } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { redirect } from 'next/navigation';
-import { Navbar } from '@/components/layout/Navbar';
 import { DashboardContent } from './DashboardContent';
 import { isSupabaseConfigured } from '@/lib/supabase/config';
-import { SetupBanner } from '@/components/ui';
 import {
   mockOwnerProfile,
   mockProjects,
@@ -58,25 +56,11 @@ export default async function DashboardPage() {
       }));
 
     return (
-      <>
-        <SetupBanner />
-        <Navbar
-          user={{
-            id: mockOwnerProfile.id,
-            display_name: mockOwnerProfile.display_name,
-            email: mockOwnerProfile.email,
-            is_owner: true,
-          }}
-          unreadCount={1}
-        />
-        <main className="flex-1">
-          <DashboardContent
-            profile={mockOwnerProfile}
-            projects={enrichedProjects}
-            allCollaborators={allCollaborators}
-          />
-        </main>
-      </>
+      <DashboardContent
+        profile={mockOwnerProfile}
+        projects={enrichedProjects}
+        allCollaborators={allCollaborators}
+      />
     );
   }
 
@@ -90,10 +74,7 @@ export default async function DashboardPage() {
 
   const admin = createAdminClient();
 
-  // These queries don't depend on each other, so they run together instead of one
-  // after another. Owned projects are only used for owners; memberships only for
-  // collaborators (an owner simply gets an empty memberships list and vice versa).
-  const [profileRes, ownedProjectsRes, membershipsRes, unreadCountRes] = await Promise.all([
+  const [profileRes, ownedProjectsRes, membershipsRes] = await Promise.all([
     admin.from('profiles').select('*').eq('id', user.id).maybeSingle(),
     admin
       .from('projects')
@@ -102,11 +83,6 @@ export default async function DashboardPage() {
       .is('archived_at', null)
       .order('created_at', { ascending: false }),
     admin.from('project_members').select('project_id').eq('user_id', user.id),
-    admin
-      .from('notifications')
-      .select('*', { count: 'exact', head: true })
-      .eq('user_id', user.id)
-      .is('read_at', null),
   ]);
 
   // Fetch the user's profile
@@ -178,7 +154,6 @@ export default async function DashboardPage() {
 
   const allMembers = allMembersRes.data || [];
   const allTasks = allTasksRes.data || [];
-  const unreadCount = unreadCountRes.count || 0;
   const allProfiles = allProfilesRes.data || [];
 
   // Build enriched project data
@@ -227,24 +202,10 @@ export default async function DashboardPage() {
   }
 
   return (
-    <>
-      <Navbar
-        user={{
-          id: profile.id,
-          display_name: profile.display_name,
-          email: profile.email,
-          is_owner: profile.is_owner,
-          avatar_url: profile.avatar_url ?? null,
-        }}
-        unreadCount={unreadCount || 0}
-      />
-      <main className="flex-1">
-        <DashboardContent
-          profile={profile}
-          projects={enrichedProjects}
-          allCollaborators={allCollaborators}
-        />
-      </main>
-    </>
+    <DashboardContent
+      profile={profile}
+      projects={enrichedProjects}
+      allCollaborators={allCollaborators}
+    />
   );
 }

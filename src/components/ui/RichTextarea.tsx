@@ -16,6 +16,7 @@ import {
   ChevronDown,
 } from 'lucide-react';
 import { FormattedText } from './FormattedText';
+import { BorderTrace } from './FloatingField';
 
 interface RichTextareaProps {
   value: string;
@@ -461,17 +462,18 @@ export function RichTextarea({
 
   return (
     <div
-      className={`rounded-[var(--radius)] border border-border bg-bg-secondary focus-within:border-accent focus-within:ring-1 focus-within:ring-accent transition-all overflow-hidden ${className}`}
+      className={`outline-trace-box relative rounded-[2px] border border-hairline bg-paper focus-within:shadow-[0_0_22px_-4px_var(--glow-outer)] transition-shadow ${className}`}
     >
+      <BorderTrace />
       {/* Menu / Toolbar */}
-      <div className="flex items-center justify-between border-b border-border bg-bg-elevated/40 px-2 py-1.5 gap-1 select-none">
+      <div className="flex items-center justify-between border-b border-hairline bg-surface px-2 py-1.5 gap-1 select-none rounded-t-[2px]">
         <div className="flex items-center gap-0.5">
           <button
             type="button"
             title="Bold (Ctrl+B / Cmd+B)"
             disabled={disabled || isPreview}
             onClick={() => wrapSelection('**', '**', 'bold text')}
-            className="p-1.5 rounded hover:bg-bg-elevated text-text-secondary hover:text-text-primary disabled:opacity-40 transition-colors"
+            className="p-1.5 rounded-[2px] hover:bg-glow-surface text-slate hover:text-ink disabled:opacity-40 transition-colors"
           >
             <Bold size={14} />
           </button>
@@ -480,7 +482,7 @@ export function RichTextarea({
             title="Italic (Ctrl+I / Cmd+I)"
             disabled={disabled || isPreview}
             onClick={() => wrapSelection('*', '*', 'italic text')}
-            className="p-1.5 rounded hover:bg-bg-elevated text-text-secondary hover:text-text-primary disabled:opacity-40 transition-colors"
+            className="p-1.5 rounded-[2px] hover:bg-glow-surface text-slate hover:text-ink disabled:opacity-40 transition-colors"
           >
             <Italic size={14} />
           </button>
@@ -489,19 +491,19 @@ export function RichTextarea({
             title="Underline (Ctrl+U / Cmd+U)"
             disabled={disabled || isPreview}
             onClick={() => wrapSelection('<u>', '</u>', 'underlined text')}
-            className="p-1.5 rounded hover:bg-bg-elevated text-text-secondary hover:text-text-primary disabled:opacity-40 transition-colors"
+            className="p-1.5 rounded-[2px] hover:bg-glow-surface text-slate hover:text-ink disabled:opacity-40 transition-colors"
           >
             <Underline size={14} />
           </button>
 
-          <div className="w-[1px] h-4 bg-border mx-1" />
+          <div className="w-[1px] h-4 bg-hairline mx-1" />
 
           <button
             type="button"
             title="Bullet List"
             disabled={disabled || isPreview}
             onClick={() => toggleList('ul')}
-            className="p-1.5 rounded hover:bg-bg-elevated text-text-secondary hover:text-text-primary disabled:opacity-40 transition-colors"
+            className="p-1.5 rounded-[2px] hover:bg-glow-surface text-slate hover:text-ink disabled:opacity-40 transition-colors"
           >
             <List size={14} />
           </button>
@@ -510,12 +512,12 @@ export function RichTextarea({
             title="Numbered List"
             disabled={disabled || isPreview}
             onClick={() => toggleList('ol')}
-            className="p-1.5 rounded hover:bg-bg-elevated text-text-secondary hover:text-text-primary disabled:opacity-40 transition-colors"
+            className="p-1.5 rounded-[2px] hover:bg-glow-surface text-slate hover:text-ink disabled:opacity-40 transition-colors"
           >
             <ListOrdered size={14} />
           </button>
 
-          <div className="w-[1px] h-4 bg-border mx-1" />
+          <div className="w-[1px] h-4 bg-hairline mx-1" />
 
           {/* Table menu dropdown */}
           <div className="relative inline-block" ref={tableMenuRef}>
@@ -524,58 +526,58 @@ export function RichTextarea({
               title="Table tools (Insert, Add/Delete Row or Column)"
               disabled={disabled || isPreview}
               onClick={() => setShowTableMenu(!showTableMenu)}
-              className={`p-1.5 rounded transition-colors flex items-center gap-1 ${
+              className={`p-1.5 rounded-[2px] transition-colors flex items-center gap-1 ${
                 showTableMenu
-                  ? 'bg-accent/20 text-accent font-medium'
-                  : 'text-text-secondary hover:text-text-primary hover:bg-bg-elevated disabled:opacity-40'
+                  ? 'bg-signal-dim text-signal font-medium'
+                  : 'text-slate hover:text-ink hover:bg-glow-surface disabled:opacity-40'
               }`}
             >
               <Table size={14} />
-              <ChevronDown size={10} className="text-text-muted" />
+              <ChevronDown size={10} className="text-slate" />
             </button>
 
             {showTableMenu && (
-              <div className="absolute left-0 top-full mt-1.5 w-52 py-1.5 bg-bg-secondary border border-border rounded-[var(--radius)] shadow-xl z-30 text-xs">
+              <div className="absolute left-0 top-full mt-1.5 w-52 py-1.5 bg-surface border border-hairline rounded-[2px] shadow-xl z-30 font-display text-xs">
                 <button
                   type="button"
                   onClick={handleInsertTable}
-                  className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-bg-elevated text-text-primary transition-colors"
+                  className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-glow-surface text-ink transition-colors"
                 >
-                  <Table size={13} className="text-accent" />
+                  <Table size={13} className="text-signal" />
                   <span>Insert Table (3×3)</span>
                 </button>
-                <div className="h-[1px] bg-border my-1" />
+                <div className="h-[1px] bg-hairline my-1" />
                 <button
                   type="button"
                   onClick={handleAddRow}
-                  className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-bg-elevated text-text-primary transition-colors"
+                  className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-glow-surface text-ink transition-colors"
                 >
-                  <Plus size={13} className="text-success" />
+                  <Plus size={13} className="text-status-published" />
                   <span>Add Row Below</span>
                 </button>
                 <button
                   type="button"
                   onClick={handleDeleteRow}
-                  className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-bg-elevated text-text-secondary hover:text-danger transition-colors"
+                  className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-glow-surface text-slate hover:text-status-danger transition-colors"
                 >
-                  <Minus size={13} className="text-danger" />
+                  <Minus size={13} className="text-status-danger" />
                   <span>Delete Current Row</span>
                 </button>
-                <div className="h-[1px] bg-border my-1" />
+                <div className="h-[1px] bg-hairline my-1" />
                 <button
                   type="button"
                   onClick={handleAddColumn}
-                  className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-bg-elevated text-text-primary transition-colors"
+                  className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-glow-surface text-ink transition-colors"
                 >
-                  <Plus size={13} className="text-success" />
+                  <Plus size={13} className="text-status-published" />
                   <span>Add Column Right</span>
                 </button>
                 <button
                   type="button"
                   onClick={handleDeleteColumn}
-                  className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-bg-elevated text-text-secondary hover:text-danger transition-colors"
+                  className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-glow-surface text-slate hover:text-status-danger transition-colors"
                 >
-                  <Trash2 size={13} className="text-danger" />
+                  <Trash2 size={13} className="text-status-danger" />
                   <span>Delete Current Column</span>
                 </button>
               </div>
@@ -589,10 +591,10 @@ export function RichTextarea({
             type="button"
             onClick={() => setIsPreview(!isPreview)}
             title={isPreview ? 'Back to Editor' : 'Preview formatted result'}
-            className={`flex items-center gap-1.5 text-xs px-2 py-1 rounded transition-colors ${
+            className={`flex items-center gap-1.5 font-display text-xs px-2 py-1 rounded-[2px] transition-colors ${
               isPreview
-                ? 'bg-accent/20 text-accent font-medium'
-                : 'text-text-secondary hover:text-text-primary hover:bg-bg-elevated'
+                ? 'bg-signal-dim text-signal font-medium'
+                : 'text-slate hover:text-ink hover:bg-glow-surface'
             }`}
           >
             {isPreview ? (
@@ -613,13 +615,13 @@ export function RichTextarea({
       {/* Editor Content */}
       {isPreview ? (
         <div
-          className="p-3 min-h-[90px] overflow-y-auto text-sm bg-bg-secondary/40"
+          className="p-3 min-h-[90px] overflow-y-auto text-sm bg-paper"
           style={{ minHeight: `${Math.max(minRows * 24, 80)}px` }}
         >
           {value.trim() ? (
             <FormattedText content={value} />
           ) : (
-            <span className="text-text-muted italic text-xs">Nothing to preview</span>
+            <span className="font-serif text-slate italic text-xs">Nothing to preview</span>
           )}
         </div>
       ) : (
@@ -631,7 +633,7 @@ export function RichTextarea({
           placeholder={placeholder}
           disabled={disabled}
           rows={minRows}
-          className="w-full bg-transparent p-3 text-sm text-text-primary placeholder:text-text-muted border-0 focus:outline-none focus:ring-0 resize-y"
+          className="w-full bg-transparent! p-3 text-sm font-serif text-ink placeholder:text-slate border-0! focus:outline-none focus:ring-0! focus:shadow-none! resize-y"
           style={{ minHeight: `${Math.max(minRows * 24, 75)}px` }}
         />
       )}

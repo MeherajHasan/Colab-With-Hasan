@@ -223,10 +223,10 @@ export function TaskAttachments({ taskId, currentUserId, isOwner, canUpload }: T
         setDragOver(false);
         handleFiles(e.dataTransfer.files);
       }}
-      className={`rounded-[var(--radius)] transition-colors ${dragOver ? 'ring-2 ring-accent/60 bg-accent/5' : ''}`}
+      className={`rounded-[2px] transition-colors ${dragOver ? 'ring-1 ring-signal bg-signal-dim/40' : ''}`}
     >
-      <div className="flex items-center justify-between gap-2 mb-2">
-        <span className="section-label mb-0!">Attachments ({attachments.length})</span>
+      <div className="flex items-center justify-between gap-2 mb-2.5">
+        <span className="section-label !mb-0">Attachments ({attachments.length})</span>
         {canUpload && (
           <>
             <input
@@ -244,15 +244,15 @@ export function TaskAttachments({ taskId, currentUserId, isOwner, canUpload }: T
               title={atLimit ? `Maximum ${MAX_ATTACHMENTS} files per task` : 'Attach file (max 10 MB)'}
             >
               {uploadingName ? <Loader2 size={13} className="animate-spin" /> : <Paperclip size={13} />}
-              Attach file
+              <span>Attach file</span>
             </button>
           </>
         )}
       </div>
 
       {uploadingName && (
-        <div className="flex items-center gap-2 px-3 py-2 mb-2 rounded-[var(--radius)] bg-bg-primary border border-border/60 text-xs text-text-secondary">
-          <Loader2 size={13} className="animate-spin text-accent flex-shrink-0" />
+        <div className="flex items-center gap-2 px-3 py-2 mb-2 rounded-[2px] bg-paper border border-hairline font-display text-xs text-slate">
+          <Loader2 size={13} className="animate-spin text-signal shrink-0" />
           <span className="truncate">Uploading {uploadingName}…</span>
         </div>
       )}
@@ -260,30 +260,30 @@ export function TaskAttachments({ taskId, currentUserId, isOwner, canUpload }: T
       {error && (
         <div
           role="alert"
-          className="flex items-start gap-2 px-3 py-2 mb-2 rounded-[var(--radius)] border border-danger/40 bg-danger/10 text-xs text-danger"
+          className="flex items-start gap-2 px-3 py-2 mb-2 rounded-[2px] border border-status-danger/35 bg-status-danger-bg font-display text-xs text-status-danger"
         >
           <span className="flex-1">{error}</span>
-          <button type="button" aria-label="Dismiss" onClick={() => setError(null)} className="flex-shrink-0 hover:opacity-80">
+          <button type="button" aria-label="Dismiss" onClick={() => setError(null)} className="shrink-0 hover:opacity-80">
             <X size={13} />
           </button>
         </div>
       )}
 
       {loading ? (
-        <div className="text-center py-3 text-text-muted text-sm">Loading attachments…</div>
+        <div className="text-center py-3 font-display text-slate text-xs">Loading attachments…</div>
       ) : attachments.length === 0 ? (
         canUpload ? (
           <button
             type="button"
             onClick={() => inputRef.current?.click()}
             disabled={Boolean(uploadingName)}
-            className="w-full flex flex-col items-center gap-1.5 py-5 rounded-[var(--radius)] border border-dashed border-border text-text-muted hover:border-accent hover:text-text-secondary transition-colors"
+            className="w-full flex flex-col items-center gap-1.5 py-5 rounded-[2px] border border-dashed border-hairline text-slate hover:border-signal hover:text-ink hover:bg-glow-surface transition-all"
           >
-            <Upload size={18} />
-            <span className="text-xs">Drop files here or click to attach (max 10 MB each)</span>
+            <Upload size={17} />
+            <span className="font-display text-xs">Drop files here or click to attach (max 10 MB each)</span>
           </button>
         ) : (
-          <p className="text-sm text-text-muted py-1">No attachments.</p>
+          <p className="font-serif text-sm text-slate py-1">No attachments.</p>
         )
       ) : (
         <ul className="space-y-1.5">
@@ -295,16 +295,16 @@ export function TaskAttachments({ taskId, currentUserId, isOwner, canUpload }: T
             return (
               <li
                 key={a.id}
-                className="flex items-center gap-3 px-3 py-2 rounded-[var(--radius)] bg-bg-primary border border-border/60"
+                className="flex items-center gap-3 px-3 py-2 rounded-[2px] bg-paper border border-hairline"
               >
-                <div className="w-8 h-8 rounded-[var(--radius)] bg-bg-elevated text-text-secondary flex items-center justify-center flex-shrink-0">
-                  <Icon size={16} />
+                <div className="w-8 h-8 rounded-[2px] border border-hairline bg-surface text-signal flex items-center justify-center shrink-0">
+                  <Icon size={15} />
                 </div>
                 <div className="min-w-0 flex-1">
-                  <p className="text-sm text-text-primary truncate" title={a.file_name}>
+                  <p className="font-display text-sm text-ink truncate" title={a.file_name}>
                     {a.file_name}
                   </p>
-                  <p className="text-xs text-text-muted truncate">
+                  <p className="font-display tabular-nums text-xs text-slate truncate">
                     {formatSize(a.size_bytes)} · {a.uploader_name || 'Unknown'} ·{' '}
                     <span title={new Date(a.created_at).toLocaleString()}>{relativeTime(a.created_at)}</span>
                   </p>

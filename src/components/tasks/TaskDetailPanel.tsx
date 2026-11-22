@@ -17,7 +17,7 @@ import {
   Link2,
   Unlink2,
 } from 'lucide-react';
-import { ConfirmDialog, CollaboratorBadge, FormattedText, RichTextarea } from '@/components/ui';
+import { ConfirmDialog, CollaboratorBadge, FormattedText, RichTextarea, FloatingInput, BorderTrace } from '@/components/ui';
 import {
   toggleTaskStatus,
   editTask,
@@ -310,7 +310,7 @@ export function TaskDetailPanel({
       <div className="fixed inset-0 z-50 flex justify-end">
         {/* Backdrop */}
         <motion.div
-          className="absolute inset-0 bg-black/40 backdrop-blur-sm"
+          className="absolute inset-0 bg-black/55 backdrop-blur-[2px]"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
@@ -320,18 +320,22 @@ export function TaskDetailPanel({
 
         {/* Panel — slide in from right */}
         <motion.div
-          className="relative w-full max-w-lg bg-bg-secondary border-l border-border shadow-xl flex flex-col h-full"
+          className="relative w-full max-w-lg bg-surface border-l border-hairline shadow-2xl flex flex-col h-full"
           initial={{ x: '100%' }}
           animate={{ x: 0 }}
           exit={{ x: '100%' }}
-          transition={{ duration: 0.2, ease: 'easeOut' }}
+          transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
         >
           {/* Header */}
-          <div className="flex items-center justify-between p-5 border-b border-border">
-            <h2 className="text-lg font-semibold text-text-primary truncate">
-              Task Detail
-            </h2>
+          <div className="flex items-center justify-between px-5 py-4 border-b border-hairline bg-paper/60">
+            <div className="flex items-center gap-2 min-w-0">
+              <span aria-hidden="true" className="w-1.5 h-1.5 bg-signal shrink-0" />
+              <h2 className="font-display text-base font-semibold text-ink truncate">
+                Task detail
+              </h2>
+            </div>
             <button
+              type="button"
               className="btn btn-icon btn-ghost"
               onClick={onClose}
               aria-label="Close panel"
@@ -345,12 +349,13 @@ export function TaskDetailPanel({
             {/* Title + Description */}
             <div>
               {editingTitle && canEdit ? (
-                <div className="space-y-3">
-                  <input
+                <div className="space-y-4">
+                  <FloatingInput
                     type="text"
+                    label="Task title"
                     value={editTitle}
                     onChange={(e) => setEditTitle(e.target.value)}
-                    className="text-lg font-semibold"
+                    className="text-base font-semibold"
                     autoFocus
                   />
                   <RichTextarea
@@ -454,31 +459,31 @@ export function TaskDetailPanel({
             </div>
 
             {/* Sequential workflow setting */}
-            <div className="p-3.5 rounded-[var(--radius)] bg-bg-primary border border-border/60 flex items-center justify-between gap-3">
+            <div className="p-3.5 rounded-[2px] bg-paper border border-hairline flex items-center justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
                 <div
-                  className={`w-9 h-9 rounded-full flex items-center justify-center flex-shrink-0 ${
+                  className={`w-9 h-9 rounded-[2px] border flex items-center justify-center shrink-0 ${
                     task.is_sequential
-                      ? 'bg-accent/15 text-accent'
-                      : 'bg-bg-elevated text-text-muted'
+                      ? 'bg-signal-dim text-signal border-signal/35'
+                      : 'bg-surface text-slate border-hairline'
                   }`}
                 >
-                  {task.is_sequential ? <Link2 size={18} /> : <Unlink2 size={18} />}
+                  {task.is_sequential ? <Link2 size={16} /> : <Unlink2 size={16} />}
                 </div>
                 <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm font-semibold text-text-primary">
-                      {task.is_sequential ? 'Sequential Task' : 'Non-Sequential Task'}
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-display text-sm font-semibold text-ink">
+                      {task.is_sequential ? 'Sequential task' : 'Independent task'}
                     </span>
                     <span
                       className={`badge text-[10px] ${
-                        task.is_sequential ? 'badge-venue' : 'badge-status-ongoing'
+                        task.is_sequential ? 'badge-venue' : 'badge-ongoing'
                       }`}
                     >
-                      {task.is_sequential ? 'Ordered' : 'Independent'}
+                      {task.is_sequential ? 'Ordered' : 'Flexible'}
                     </span>
                   </div>
-                  <p className="text-xs text-text-muted truncate mt-0.5">
+                  <p className="font-serif text-xs text-slate truncate mt-0.5">
                     {task.is_sequential
                       ? 'Locked until prior sequential tasks are completed.'
                       : 'Can be completed anytime independently of other tasks.'}
@@ -488,7 +493,7 @@ export function TaskDetailPanel({
               {isOwner && (
                 <button
                   type="button"
-                  className="btn btn-secondary btn-sm flex-shrink-0"
+                  className="btn btn-secondary btn-sm shrink-0"
                   onClick={() => {
                     const nextVal = !task.is_sequential;
                     if (onToggleSequential) {
@@ -502,12 +507,12 @@ export function TaskDetailPanel({
                   {task.is_sequential ? (
                     <>
                       <Unlink2 size={13} />
-                      Make Non-Sequential
+                      <span>Make independent</span>
                     </>
                   ) : (
                     <>
                       <Link2 size={13} />
-                      Make Sequential
+                      <span>Make sequential</span>
                     </>
                   )}
                 </button>
@@ -652,21 +657,25 @@ export function TaskDetailPanel({
               {/* Comment input */}
               {canComment ? (
                 <div className="flex items-end gap-2 mt-3">
-                  <textarea
-                    rows={2}
-                    value={commentText}
-                    onChange={(e) => setCommentText(e.target.value)}
-                    placeholder="Write a comment…"
-                    className="text-sm flex-1"
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && !e.shiftKey) {
-                        e.preventDefault();
-                        handleAddComment();
-                      }
-                    }}
-                  />
+                  <div className="outline-trace-box relative flex-1">
+                    <textarea
+                      rows={2}
+                      value={commentText}
+                      onChange={(e) => setCommentText(e.target.value)}
+                      placeholder="Write a comment…"
+                      className="text-sm w-full focus:!border-hairline focus:!shadow-[0_0_18px_-4px_var(--glow-outer)] focus-visible:!outline-none"
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.shiftKey) {
+                          e.preventDefault();
+                          handleAddComment();
+                        }
+                      }}
+                    />
+                    <BorderTrace />
+                  </div>
                   <button
-                    className="btn btn-primary btn-sm flex-shrink-0"
+                    type="button"
+                    className="btn btn-primary btn-sm shrink-0"
                     onClick={handleAddComment}
                     disabled={!commentText.trim() || submittingComment}
                   >

@@ -7,6 +7,7 @@ import { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, Loader2, Copy, Check } from 'lucide-react';
 import { createUser } from '@/app/actions/auth';
+import { FloatingInput } from '@/components/ui';
 import { useRouter } from 'next/navigation';
 
 const addUserSchema = z.object({
@@ -59,7 +60,7 @@ export function AddUserModal({ onClose }: AddUserModalProps) {
     <AnimatePresence>
       <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
         <motion.div
-          className="absolute inset-0 bg-black/50 backdrop-blur-sm"
+          className="absolute inset-0 bg-black/60 backdrop-blur-[2px]"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
@@ -75,14 +76,15 @@ export function AddUserModal({ onClose }: AddUserModalProps) {
         />
 
         <motion.div
-          className="relative w-full max-w-md bg-bg-secondary border border-border rounded-[var(--radius-lg)] p-6 shadow-xl"
-          initial={{ opacity: 0, scale: 0.95 }}
-          animate={{ opacity: 1, scale: 1 }}
-          exit={{ opacity: 0, scale: 0.95 }}
-          transition={{ duration: 0.15 }}
+          className="relative w-full max-w-md bg-surface border border-hairline rounded-[2px] p-6 shadow-2xl"
+          initial={{ opacity: 0, y: 6 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: 6 }}
+          transition={{ duration: 0.16 }}
         >
           <button
-            className="absolute top-4 right-4 btn btn-icon btn-ghost"
+            type="button"
+            className="absolute top-3.5 right-3.5 btn btn-icon btn-ghost"
             onClick={() => {
               if (createdOtp) router.refresh();
               onClose();
@@ -92,52 +94,57 @@ export function AddUserModal({ onClose }: AddUserModalProps) {
             <X size={16} />
           </button>
 
-          <h2 className="text-lg font-semibold text-text-primary mb-1">
-            {createdOtp ? 'Invite Created' : 'Add New User'}
+          <h2 className="font-display text-lg font-semibold text-ink mb-1">
+            {createdOtp ? 'Invite created' : 'Add new researcher'}
           </h2>
-          <p className="text-sm text-text-secondary mb-6">
+          <p className="font-serif text-sm text-slate mb-6">
             {createdOtp
               ? 'Share the setup code below with your collaborator.'
-              : 'Create an account and send them an invite email with a setup code.'}
+              : 'Create an account and send them an invite email with a one-time setup code.'}
           </p>
 
           {createdOtp ? (
             <div className="space-y-4 text-center py-2">
-              <div className="w-12 h-12 rounded-full bg-emerald-500/15 text-emerald-400 flex items-center justify-center mx-auto">
-                <Check size={24} />
+              <div className="w-11 h-11 rounded-[2px] border border-status-published/30 bg-status-published-bg text-status-published flex items-center justify-center mx-auto">
+                <Check size={22} />
               </div>
               <div>
-                <h3 className="text-base font-semibold text-text-primary">
-                  User Created Successfully!
+                <h3 className="font-display text-base font-semibold text-ink">
+                  User created successfully
                 </h3>
-                <p className="text-xs text-text-secondary mt-1">
-                  Invite dispatched to <span className="text-text-primary font-medium">{invitedEmail}</span>.
+                <p className="font-serif text-xs text-slate mt-1">
+                  Invite dispatched to{' '}
+                  <span className="font-display text-ink font-medium">{invitedEmail}</span>.
                 </p>
               </div>
 
-              <div className="bg-bg-tertiary border border-border rounded-lg p-4 text-left">
-                <span className="text-xs text-text-muted block mb-1">
-                  One-Time Setup Code (Valid for 10 min):
+              <div className="bg-paper border border-hairline rounded-[2px] p-4 text-left">
+                <span className="font-display text-xs text-slate block mb-1.5">
+                  One-time setup code (valid for 10 min)
                 </span>
-                <div className="flex items-center justify-between">
-                  <span className="text-2xl font-mono font-bold tracking-widest text-accent select-all">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-2xl font-display tabular-nums font-semibold tracking-widest text-signal select-all">
                     {createdOtp}
                   </span>
                   <button
                     type="button"
-                    className="btn btn-secondary btn-sm flex items-center gap-1.5"
+                    className="btn btn-secondary btn-sm"
                     onClick={() => {
                       navigator.clipboard.writeText(createdOtp);
                       setCopied(true);
                       setTimeout(() => setCopied(false), 2000);
                     }}
                   >
-                    {copied ? <Check size={14} className="text-success" /> : <Copy size={14} />}
-                    {copied ? 'Copied!' : 'Copy Code'}
+                    {copied ? (
+                      <Check size={14} className="text-status-published" />
+                    ) : (
+                      <Copy size={14} />
+                    )}
+                    <span>{copied ? 'Copied' : 'Copy code'}</span>
                   </button>
                 </div>
-                <p className="text-[11px] text-text-muted mt-2">
-                  You can copy and message this code directly to your collaborator in case they don't see the email immediately.
+                <p className="font-serif text-xs text-slate mt-2.5">
+                  You can copy and share this code directly with your collaborator if they don&apos;t see the email immediately.
                 </p>
               </div>
 
@@ -153,52 +160,30 @@ export function AddUserModal({ onClose }: AddUserModalProps) {
               </button>
             </div>
           ) : (
-            <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
+            <form onSubmit={handleSubmit(onSubmit)} className="space-y-5">
               {error && (
-                <div className="rounded-[var(--radius)] bg-danger/10 border border-danger/20 px-4 py-3 text-sm text-danger">
+                <div className="rounded-[2px] bg-status-danger-bg border border-status-danger/30 px-3.5 py-2.5 font-display text-xs sm:text-sm text-status-danger">
                   {error}
                 </div>
               )}
 
-              <div>
-                <label
-                  htmlFor="user-email"
-                  className="block text-sm font-medium text-text-secondary mb-1.5"
-                >
-                  Email
-                </label>
-                <input
-                  id="user-email"
-                  type="email"
-                  placeholder="collaborator@example.com"
-                  {...register('email')}
-                />
-                {errors.email && (
-                  <p className="mt-1 text-xs text-danger">{errors.email.message}</p>
-                )}
-              </div>
+              <FloatingInput
+                id="user-email"
+                type="email"
+                label="Email address"
+                error={errors.email?.message}
+                {...register('email')}
+              />
 
-              <div>
-                <label
-                  htmlFor="user-name"
-                  className="block text-sm font-medium text-text-secondary mb-1.5"
-                >
-                  Display name
-                </label>
-                <input
-                  id="user-name"
-                  type="text"
-                  placeholder="e.g. Jane Smith"
-                  {...register('displayName')}
-                />
-                {errors.displayName && (
-                  <p className="mt-1 text-xs text-danger">
-                    {errors.displayName.message}
-                  </p>
-                )}
-              </div>
+              <FloatingInput
+                id="user-name"
+                type="text"
+                label="Display name"
+                error={errors.displayName?.message}
+                {...register('displayName')}
+              />
 
-              <div className="flex justify-end gap-3 pt-2">
+              <div className="flex justify-end gap-2.5 pt-3 border-t border-hairline">
                 <button
                   type="button"
                   className="btn btn-secondary"
@@ -215,10 +200,10 @@ export function AddUserModal({ onClose }: AddUserModalProps) {
                   {isSubmitting ? (
                     <>
                       <Loader2 size={16} className="animate-spin" />
-                      Creating…
+                      <span>Creating…</span>
                     </>
                   ) : (
-                    'Create & Send Invite'
+                    'Create & send invite'
                   )}
                 </button>
               </div>

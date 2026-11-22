@@ -47,7 +47,7 @@ export function AddCollaboratorModal({
     <AnimatePresence>
       <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
         <motion.div
-          className="absolute inset-0 bg-black/50 backdrop-blur-sm"
+          className="absolute inset-0 bg-black/60 backdrop-blur-[2px]"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
@@ -56,25 +56,26 @@ export function AddCollaboratorModal({
         />
 
         <motion.div
-          className="relative w-full max-w-md bg-bg-secondary border border-border rounded-[var(--radius-lg)] p-6 shadow-xl max-h-[80vh] flex flex-col"
-          initial={{ opacity: 0, scale: 0.95 }}
-          animate={{ opacity: 1, scale: 1 }}
-          exit={{ opacity: 0, scale: 0.95 }}
-          transition={{ duration: 0.15 }}
+          className="relative w-full max-w-md bg-surface border border-hairline rounded-[2px] p-6 shadow-2xl max-h-[80vh] flex flex-col"
+          initial={{ opacity: 0, y: 6 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: 6 }}
+          transition={{ duration: 0.16 }}
         >
           <button
-            className="absolute top-4 right-4 btn btn-icon btn-ghost"
+            type="button"
+            className="absolute top-3.5 right-3.5 btn btn-icon btn-ghost"
             onClick={onClose}
             aria-label="Close"
           >
             <X size={16} />
           </button>
 
-          <h2 className="text-lg font-semibold text-text-primary mb-1">
-            Add Collaborator
+          <h2 className="font-display text-lg font-semibold text-ink mb-1">
+            Add collaborator
           </h2>
-          <p className="text-sm text-text-secondary mb-4">
-            Select an existing user to add to this project.
+          <p className="font-serif text-sm text-slate mb-4">
+            Select an existing researcher to add to this manuscript workspace.
           </p>
 
           {error && (

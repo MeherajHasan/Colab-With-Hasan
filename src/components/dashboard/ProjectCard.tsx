@@ -2,8 +2,14 @@
 
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
-import { Trash2 } from 'lucide-react';
-import { StatusBadge, VenueBadge, ProgressBar, CollaboratorBadge, ConfirmDialog } from '@/components/ui';
+import { Trash2, ArrowUpRight } from 'lucide-react';
+import {
+  StatusBadge,
+  VenueBadge,
+  ProgressBar,
+  CollaboratorBadge,
+  ConfirmDialog,
+} from '@/components/ui';
 import { deleteProject } from '@/app/actions/projects';
 import type { Profile, ProjectStatus, TargetVenue } from '@/lib/types';
 
@@ -31,8 +37,6 @@ export function ProjectCard({ project, isOwner }: ProjectCardProps) {
   const router = useRouter();
   const projectHref = `/projects/${project.id}`;
 
-  // Warm up the project page (its code + loading screen) so opening it feels instant.
-  // Data is still fetched fresh on click. Prefetching only runs in production builds.
   useEffect(() => {
     router.prefetch(projectHref);
   }, [router, projectHref]);
@@ -62,24 +66,23 @@ export function ProjectCard({ project, isOwner }: ProjectCardProps) {
 
   return (
     <>
-      <div
+      <article
         role="button"
         tabIndex={0}
-        onClick={() => router.push(`/projects/${project.id}`)}
+        onClick={() => router.push(projectHref)}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
-            router.push(`/projects/${project.id}`);
+            e.preventDefault();
+            router.push(projectHref);
           }
         }}
-        className="card group cursor-pointer hover:border-accent/30 transition-all duration-200 relative flex flex-col justify-between"
+        className="card-interactive group relative flex flex-col justify-between"
       >
         <div>
-          {/* Header */}
-          <div className="flex items-start justify-between gap-2 mb-3">
-            <h3 className="text-base font-semibold text-text-primary group-hover:text-accent transition-colors line-clamp-1">
-              {project.name}
-            </h3>
-            <div className="flex items-center gap-1.5 flex-shrink-0">
+          {/* Top metadata row */}
+          <div className="flex items-center justify-between gap-2 mb-3">
+            <VenueBadge venue={project.target_venue} tier={projectTier} />
+            <div className="flex items-center gap-1.5 shrink-0">
               <StatusBadge status={project.status} />
               {isOwner && (
                 <button
@@ -90,22 +93,29 @@ export function ProjectCard({ project, isOwner }: ProjectCardProps) {
                     e.stopPropagation();
                     setShowDeleteConfirm(true);
                   }}
-                  className="p-1 text-text-muted hover:text-danger hover:bg-danger/10 rounded transition-colors"
+                  className="p-1.5 text-slate hover:text-status-danger hover:bg-status-danger-bg rounded-[2px] transition-colors cursor-pointer"
                 >
-                  <Trash2 size={15} />
+                  <Trash2 size={14} />
                 </button>
               )}
             </div>
           </div>
 
-          {/* Venue badge with quartile tier if available */}
-          <div className="mb-3">
-            <VenueBadge venue={project.target_venue} tier={projectTier} />
+          {/* Title */}
+          <div className="flex items-start justify-between gap-2 mb-2">
+            <h3 className="font-display text-base font-semibold text-ink group-hover:text-signal transition-colors line-clamp-2 leading-snug">
+              {project.name}
+            </h3>
+            <ArrowUpRight
+              size={15}
+              className="text-slate group-hover:text-signal shrink-0 mt-0.5 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
+              aria-hidden="true"
+            />
           </div>
 
           {/* Description */}
           {project.description && (
-            <p className="text-sm text-text-secondary line-clamp-2 mb-4">
+            <p className="font-serif text-sm text-slate line-clamp-2 mb-5 leading-relaxed text-left sm:text-justify">
               {project.description}
             </p>
           )}
@@ -113,10 +123,10 @@ export function ProjectCard({ project, isOwner }: ProjectCardProps) {
 
         <div>
           {/* Progress */}
-          <div className="mb-3">
-            <div className="flex items-center justify-between text-xs text-text-muted mb-1.5">
+          <div className="mb-3.5">
+            <div className="flex items-center justify-between font-display text-xs text-slate mb-1.5">
               <span>{isOwner ? 'Overall progress' : 'My progress'}</span>
-              <span>
+              <span className="tabular-nums font-medium text-ink">
                 {completedCount}/{taskCount} task{taskCount !== 1 ? 's' : ''}
               </span>
             </div>
@@ -125,27 +135,33 @@ export function ProjectCard({ project, isOwner }: ProjectCardProps) {
 
           {/* Members */}
           {project.members.length > 0 && (
-            <div className="flex items-center gap-1 mt-3 pt-3 border-t border-border/50">
-              <div className="flex -space-x-1.5">
-                {project.members.slice(0, 4).map((member) => (
-                  <CollaboratorBadge
-                    key={member.id}
-                    name={member.display_name}
-                    email={member.email}
-                    src={member.avatar_url}
-                    size="sm"
-                  />
-                ))}
+            <div className="flex items-center justify-between gap-2 pt-3 border-t border-hairline">
+              <div className="flex items-center gap-1">
+                <div className="flex -space-x-1.5">
+                  {project.members.slice(0, 4).map((member) => (
+                    <CollaboratorBadge
+                      key={member.id}
+                      name={member.display_name}
+                      email={member.email}
+                      src={member.avatar_url}
+                      size="sm"
+                      className="ring-2 ring-surface"
+                    />
+                  ))}
+                </div>
+                {project.members.length > 4 && (
+                  <span className="font-display tabular-nums text-xs text-slate ml-1.5">
+                    +{project.members.length - 4}
+                  </span>
+                )}
               </div>
-              {project.members.length > 4 && (
-                <span className="text-xs text-text-muted ml-1">
-                  +{project.members.length - 4} more
-                </span>
-              )}
+              <span className="font-display tabular-nums text-[11px] text-slate">
+                {project.members.length} member{project.members.length !== 1 ? 's' : ''}
+              </span>
             </div>
           )}
         </div>
-      </div>
+      </article>
 
       <ConfirmDialog
         open={showDeleteConfirm}

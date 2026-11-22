@@ -1,10 +1,8 @@
 import { createClient } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { redirect, notFound } from 'next/navigation';
-import { Navbar } from '@/components/layout/Navbar';
 import { ProjectDetailContent } from './ProjectDetailContent';
 import { isSupabaseConfigured } from '@/lib/supabase/config';
-import { SetupBanner } from '@/components/ui';
 import {
   mockProjects,
   mockProjectMembers,
@@ -91,28 +89,14 @@ export default async function ProjectDetailPage({
     };
 
     return (
-      <>
-        <SetupBanner />
-        <Navbar
-          user={{
-            id: mockOwnerProfile.id,
-            display_name: mockOwnerProfile.display_name,
-            email: mockOwnerProfile.email,
-            is_owner: true,
-          }}
-          unreadCount={1}
-        />
-        <main className="flex-1">
-          <ProjectDetailContent
-            project={project}
-            members={members}
-            tasks={tasks}
-            commentCountMap={commentCountMap}
-            currentUser={mockOwnerProfile}
-            allUsers={mockAllProfiles}
-          />
-        </main>
-      </>
+      <ProjectDetailContent
+        project={project}
+        members={members}
+        tasks={tasks}
+        commentCountMap={commentCountMap}
+        currentUser={mockOwnerProfile}
+        allUsers={mockAllProfiles}
+      />
     );
   }
 
@@ -126,14 +110,12 @@ export default async function ProjectDetailPage({
 
   const admin = createAdminClient();
 
-  // Parallelize all primary queries for maximum speed
   const [
     profileRes,
     projectRes,
     membershipsRes,
     tasksRes,
     allProfilesRes,
-    unreadCountRes,
     commentCountsRes,
   ] = await Promise.all([
     admin.from('profiles').select('*').eq('id', user.id).single(),
@@ -152,13 +134,6 @@ export default async function ProjectDetailPage({
       .select('*')
       .eq('is_active', true)
       .order('display_name'),
-    admin
-      .from('notifications')
-      .select('*', { count: 'exact', head: true })
-      .eq('user_id', user.id)
-      .is('read_at', null),
-    // Comments on this project's tasks (for per-task counts). Joined through tasks so it
-    // can run in this same batch instead of waiting for the task list first.
     admin
       .from('comments')
       .select('task_id, tasks!inner(project_id)')
@@ -202,30 +177,15 @@ export default async function ProjectDetailPage({
   });
 
   const allUsers = profile.is_owner ? (allProfilesRes.data || []) : [];
-  const unreadCount = unreadCountRes.count || 0;
 
   return (
-    <>
-      <Navbar
-        user={{
-          id: profile.id,
-          display_name: profile.display_name,
-          email: profile.email,
-          is_owner: profile.is_owner,
-          avatar_url: profile.avatar_url ?? null,
-        }}
-        unreadCount={unreadCount || 0}
-      />
-      <main className="flex-1">
-        <ProjectDetailContent
-          project={project}
-          members={members}
-          tasks={tasks || []}
-          commentCountMap={commentCountMap}
-          currentUser={profile}
-          allUsers={allUsers}
-        />
-      </main>
-    </>
+    <ProjectDetailContent
+      project={project}
+      members={members}
+      tasks={tasks || []}
+      commentCountMap={commentCountMap}
+      currentUser={profile}
+      allUsers={allUsers}
+    />
   );
 }

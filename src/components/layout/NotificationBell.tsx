@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
+import { motion, AnimatePresence } from 'framer-motion';
 import {
   Bell,
   MessageSquare,
@@ -15,7 +16,11 @@ import {
   FolderEdit,
   FileEdit,
 } from 'lucide-react';
-import { getNotifications, markAllNotificationsAsRead, markNotificationAsRead } from '@/app/actions/notifications';
+import {
+  getNotifications,
+  markAllNotificationsAsRead,
+  markNotificationAsRead,
+} from '@/app/actions/notifications';
 import { createClient } from '@/lib/supabase/client';
 import type { Notification } from '@/lib/types';
 
@@ -29,7 +34,10 @@ interface NotificationBellProps {
   initialUnreadCount?: number;
 }
 
-export function NotificationBell({ currentUser, initialUnreadCount = 0 }: NotificationBellProps) {
+export function NotificationBell({
+  currentUser,
+  initialUnreadCount = 0,
+}: NotificationBellProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [unreadCount, setUnreadCount] = useState(initialUnreadCount);
   const [notifications, setNotifications] = useState<Notification[]>([]);
@@ -51,9 +59,6 @@ export function NotificationBell({ currentUser, initialUnreadCount = 0 }: Notifi
       .channel(`notifications-user-${currentUser.id}`)
       .on(
         'postgres_changes',
-        // Unfiltered: Supabase only sends this user their own notifications (row-level
-        // security), and filtered listeners proved unreliable here. The user_id check below
-        // is a second safeguard.
         {
           event: '*',
           schema: 'public',
@@ -64,7 +69,10 @@ export function NotificationBell({ currentUser, initialUnreadCount = 0 }: Notifi
           if (!row || row.user_id !== currentUser.id) return;
           if (payload.eventType === 'INSERT') {
             const newNotif = payload.new as Notification;
-            setNotifications((prev) => [newNotif, ...prev.filter((n) => n.id !== newNotif.id)]);
+            setNotifications((prev) => [
+              newNotif,
+              ...prev.filter((n) => n.id !== newNotif.id),
+            ]);
             setUnreadCount((c) => c + 1);
           } else if (payload.eventType === 'UPDATE') {
             const updated = payload.new as Notification;
@@ -84,7 +92,10 @@ export function NotificationBell({ currentUser, initialUnreadCount = 0 }: Notifi
   // Click outside listener to close dropdown
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
-      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
+      if (
+        containerRef.current &&
+        !containerRef.current.contains(event.target as Node)
+      ) {
         setIsOpen(false);
       }
     }
@@ -113,7 +124,6 @@ export function NotificationBell({ currentUser, initialUnreadCount = 0 }: Notifi
       setIsOpen(true);
       loadNotifications();
 
-      // Clear red count badge immediately as requested
       if (unreadCount > 0) {
         setUnreadCount(0);
         markAllNotificationsAsRead();
@@ -126,17 +136,19 @@ export function NotificationBell({ currentUser, initialUnreadCount = 0 }: Notifi
   const handleNotificationClick = async (notif: Notification) => {
     setIsOpen(false);
 
-    // Mark single notification as read if unread
     if (!notif.read_at) {
       markNotificationAsRead(notif.id);
       setNotifications((prev) =>
-        prev.map((n) => (n.id === notif.id ? { ...n, read_at: new Date().toISOString() } : n))
+        prev.map((n) =>
+          n.id === notif.id ? { ...n, read_at: new Date().toISOString() } : n
+        )
       );
     }
 
-    // Navigate to target
     if (notif.project_id) {
-      const url = `/projects/${notif.project_id}${notif.task_id ? `?taskId=${notif.task_id}` : ''}`;
+      const url = `/projects/${notif.project_id}${
+        notif.task_id ? `?taskId=${notif.task_id}` : ''
+      }`;
       router.push(url);
     }
   };
@@ -153,22 +165,36 @@ export function NotificationBell({ currentUser, initialUnreadCount = 0 }: Notifi
   const getNotificationIcon = (type: string) => {
     switch (type) {
       case 'task_completed':
-        return <CheckCircle2 size={16} className="text-success flex-shrink-0 mt-0.5" />;
+        return (
+          <CheckCircle2
+            size={15}
+            className="text-status-published shrink-0 mt-0.5"
+          />
+        );
       case 'task_reopened':
-        return <AlertCircle size={16} className="text-warning flex-shrink-0 mt-0.5" />;
+        return (
+          <AlertCircle
+            size={15}
+            className="text-status-pending shrink-0 mt-0.5"
+          />
+        );
       case 'new_comment':
-        return <MessageSquare size={16} className="text-accent flex-shrink-0 mt-0.5" />;
+        return (
+          <MessageSquare size={15} className="text-signal shrink-0 mt-0.5" />
+        );
       case 'task_reassigned':
-        return <UserCheck size={16} className="text-accent flex-shrink-0 mt-0.5" />;
+        return <UserCheck size={15} className="text-signal shrink-0 mt-0.5" />;
       case 'project_added':
-        return <FolderPlus size={16} className="text-accent flex-shrink-0 mt-0.5" />;
+        return <FolderPlus size={15} className="text-signal shrink-0 mt-0.5" />;
       case 'project_updated':
-        return <FolderEdit size={16} className="text-accent flex-shrink-0 mt-0.5" />;
+        return <FolderEdit size={15} className="text-signal shrink-0 mt-0.5" />;
       case 'task_updated':
-        return <FileEdit size={16} className="text-accent flex-shrink-0 mt-0.5" />;
+        return <FileEdit size={15} className="text-signal shrink-0 mt-0.5" />;
       case 'task_assigned':
       default:
-        return <ClipboardList size={16} className="text-accent flex-shrink-0 mt-0.5" />;
+        return (
+          <ClipboardList size={15} className="text-signal shrink-0 mt-0.5" />
+        );
     }
   };
 
@@ -181,121 +207,151 @@ export function NotificationBell({ currentUser, initialUnreadCount = 0 }: Notifi
     if (hours < 24) return `${hours}h ago`;
     const days = Math.floor(hours / 24);
     if (days < 7) return `${days}d ago`;
-    return new Date(dateStr).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    return new Date(dateStr).toLocaleDateString('en-US', {
+      month: 'short',
+      day: 'numeric',
+    });
   };
 
   return (
     <div className="relative" ref={containerRef}>
-      {/* Notification Bell Button */}
       <button
+        type="button"
         onClick={handleToggle}
-        className={`btn btn-icon btn-ghost relative ${isOpen ? 'text-accent bg-bg-elevated' : 'text-text-secondary hover:text-text-primary'}`}
+        className={`btn btn-icon relative border ${
+          isOpen
+            ? 'border-signal bg-glow-surface text-signal'
+            : 'border-transparent bg-transparent text-slate hover:text-ink hover:border-hairline hover:bg-glow-surface'
+        }`}
         aria-label={`Notifications${unreadCount > 0 ? ` (${unreadCount} unread)` : ''}`}
         title="Notifications"
       >
-        <Bell size={18} />
+        <Bell size={17} />
         {unreadCount > 0 && (
-          <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] rounded-full bg-danger text-white text-[11px] font-bold flex items-center justify-center px-1 shadow-sm ring-2 ring-bg-primary animate-in zoom-in-75">
+          <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] rounded-[2px] bg-signal text-white font-display tabular-nums text-[10px] font-semibold flex items-center justify-center px-1 ring-2 ring-paper">
             {unreadCount > 99 ? '99+' : unreadCount}
           </span>
         )}
       </button>
 
-      {/* Floating Dropdown List */}
-      {isOpen && (
-        <div className="absolute right-0 mt-2 w-80 sm:w-96 rounded-[var(--radius)] border border-border bg-bg-secondary shadow-2xl z-50 overflow-hidden flex flex-col animate-in fade-in-50 slide-in-from-top-2 duration-150">
-          {/* Header */}
-          <div className="flex items-center justify-between px-4 py-3 border-b border-border bg-bg-elevated/40">
-            <div className="flex items-center gap-2">
-              <span className="text-sm font-semibold text-text-primary">Notifications</span>
-              {unreadCount > 0 && (
-                <span className="text-xs px-2 py-0.5 rounded-full bg-danger/20 text-danger font-medium">
-                  {unreadCount} new
+      <AnimatePresence>
+        {isOpen && (
+          <motion.div
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 6 }}
+            transition={{ duration: 0.15 }}
+            className="absolute right-0 mt-2 w-[calc(100vw-2rem)] max-w-sm sm:w-96 rounded-[2px] border border-hairline bg-surface z-50 overflow-hidden flex flex-col shadow-[0_12px_36px_-12px_rgba(0,0,0,0.45)]"
+          >
+            {/* Header */}
+            <div className="flex items-center justify-between px-4 py-3 border-b border-hairline bg-paper/60">
+              <div className="flex items-center gap-2">
+                <span className="w-1.5 h-1.5 bg-signal inline-block" aria-hidden="true" />
+                <span className="font-display text-sm font-semibold text-ink">
+                  Notifications
                 </span>
+                {unreadCount > 0 && (
+                  <span className="font-display tabular-nums text-[11px] px-1.5 py-0.5 rounded-[2px] bg-signal-dim text-signal font-medium">
+                    {unreadCount} new
+                  </span>
+                )}
+              </div>
+              {notifications.some((n) => !n.read_at) && (
+                <button
+                  type="button"
+                  onClick={handleMarkAllRead}
+                  className="font-display text-xs text-slate hover:text-signal flex items-center gap-1 transition-colors cursor-pointer"
+                  title="Mark all as read"
+                >
+                  <CheckCheck size={14} />
+                  <span>Mark all read</span>
+                </button>
               )}
             </div>
-            {notifications.some((n) => !n.read_at) && (
-              <button
-                onClick={handleMarkAllRead}
-                className="text-xs text-text-muted hover:text-accent flex items-center gap-1 transition-colors"
-                title="Mark all as read"
-              >
-                <CheckCheck size={14} />
-                <span>Mark all read</span>
-              </button>
-            )}
-          </div>
 
-          {/* List Content */}
-          <div className="max-h-[380px] overflow-y-auto divide-y divide-border/60">
-            {loading && notifications.length === 0 ? (
-              <div className="flex flex-col items-center justify-center py-10 text-text-muted gap-2">
-                <Loader2 size={20} className="animate-spin text-accent" />
-                <span className="text-xs">Loading notifications…</span>
-              </div>
-            ) : notifications.length === 0 ? (
-              <div className="flex flex-col items-center justify-center py-12 px-4 text-center">
-                <div className="w-10 h-10 rounded-full bg-bg-elevated flex items-center justify-center text-text-muted mb-2">
-                  <Bell size={20} />
+            {/* List Content */}
+            <div className="max-h-[380px] overflow-y-auto divide-y divide-hairline">
+              {loading && notifications.length === 0 ? (
+                <div className="flex flex-col items-center justify-center py-10 text-slate gap-2">
+                  <Loader2 size={18} className="animate-spin text-signal" />
+                  <span className="font-display text-xs">Loading notifications…</span>
                 </div>
-                <p className="text-sm font-medium text-text-primary">No notifications yet</p>
-                <p className="text-xs text-text-muted mt-1">
-                  You'll be notified when tasks are assigned, completed, or commented on.
-                </p>
-              </div>
-            ) : (
-              notifications.map((notif) => {
-                const isUnread = !notif.read_at;
-                return (
-                  <div
-                    key={notif.id}
-                    onClick={() => handleNotificationClick(notif)}
-                    className={`flex items-start gap-3 p-3.5 transition-colors cursor-pointer text-left ${
-                      isUnread
-                        ? 'bg-accent/5 hover:bg-accent/10 border-l-2 border-accent'
-                        : 'hover:bg-bg-elevated/60'
-                    }`}
-                  >
-                    {getNotificationIcon(notif.type)}
+              ) : notifications.length === 0 ? (
+                <div className="flex flex-col items-center justify-center py-12 px-4 text-center">
+                  <div className="w-9 h-9 rounded-[2px] border border-hairline bg-paper flex items-center justify-center text-slate mb-2.5">
+                    <Bell size={18} />
+                  </div>
+                  <p className="font-display text-sm font-medium text-ink">
+                    No notifications yet
+                  </p>
+                  <p className="font-serif text-xs text-slate mt-1">
+                    You&apos;ll be notified when tasks are assigned, completed, or commented on.
+                  </p>
+                </div>
+              ) : (
+                notifications.map((notif) => {
+                  const isUnread = !notif.read_at;
+                  return (
+                    <div
+                      key={notif.id}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => handleNotificationClick(notif)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          handleNotificationClick(notif);
+                        }
+                      }}
+                      className={`flex items-start gap-3 p-3.5 transition-colors cursor-pointer text-left ${
+                        isUnread
+                          ? 'bg-signal-dim/40 hover:bg-signal-dim/70 border-l-2 border-signal'
+                          : 'hover:bg-glow-surface'
+                      }`}
+                    >
+                      {getNotificationIcon(notif.type)}
 
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-baseline justify-between gap-2">
-                        <p
-                          className={`text-sm leading-snug truncate ${
-                            isUnread ? 'font-bold text-text-primary' : 'font-medium text-text-secondary'
-                          }`}
-                        >
-                          {notif.title}
-                        </p>
-                        <span className="text-[11px] text-text-muted flex-shrink-0">
-                          {formatTimeAgo(notif.created_at)}
-                        </span>
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-baseline justify-between gap-2">
+                          <p
+                            className={`font-display text-xs sm:text-[13px] leading-snug truncate ${
+                              isUnread
+                                ? 'font-semibold text-ink'
+                                : 'font-medium text-slate'
+                            }`}
+                          >
+                            {notif.title}
+                          </p>
+                          <span className="font-display tabular-nums text-[11px] text-slate shrink-0">
+                            {formatTimeAgo(notif.created_at)}
+                          </span>
+                        </div>
+
+                        {notif.message && (
+                          <p
+                            className={`font-serif text-xs mt-1 line-clamp-2 leading-relaxed ${
+                              isUnread ? 'text-ink/90' : 'text-slate'
+                            }`}
+                          >
+                            {notif.message}
+                          </p>
+                        )}
                       </div>
 
-                      {notif.message && (
-                        <p
-                          className={`text-xs mt-1 line-clamp-2 leading-relaxed ${
-                            isUnread ? 'font-medium text-text-primary' : 'text-text-muted'
-                          }`}
-                        >
-                          {notif.message}
-                        </p>
+                      {isUnread && (
+                        <span
+                          className="w-1.5 h-1.5 bg-signal shrink-0 mt-1.5"
+                          title="Unread"
+                        />
                       )}
                     </div>
-
-                    {isUnread && (
-                      <span
-                        className="w-2 h-2 rounded-full bg-accent flex-shrink-0 mt-1.5"
-                        title="Unread"
-                      />
-                    )}
-                  </div>
-                );
-              })
-            )}
-          </div>
-        </div>
-      )}
+                  );
+                })
+              )}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

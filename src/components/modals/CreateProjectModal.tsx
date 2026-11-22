@@ -8,7 +8,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { X, Loader2 } from 'lucide-react';
 import { createProject } from '@/app/actions/projects';
 import { useRouter } from 'next/navigation';
-import { RichTextarea } from '@/components/ui';
+import { RichTextarea, FloatingInput, FloatingSelect } from '@/components/ui';
 import type { Profile } from '@/lib/types';
 
 const projectSchema = z.object({
@@ -102,7 +102,7 @@ export function CreateProjectModal({
     <AnimatePresence>
       <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
         <motion.div
-          className="absolute inset-0 bg-black/50 backdrop-blur-sm"
+          className="absolute inset-0 bg-black/60 backdrop-blur-[2px]"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
@@ -111,52 +111,45 @@ export function CreateProjectModal({
         />
 
         <motion.div
-          className="relative w-full max-w-lg bg-bg-secondary border border-border rounded-[var(--radius-lg)] p-6 shadow-xl max-h-[90vh] overflow-y-auto"
-          initial={{ opacity: 0, scale: 0.95 }}
-          animate={{ opacity: 1, scale: 1 }}
-          exit={{ opacity: 0, scale: 0.95 }}
-          transition={{ duration: 0.15 }}
+          className="relative w-full max-w-lg bg-surface border border-hairline rounded-[2px] p-6 shadow-2xl max-h-[90vh] overflow-y-auto"
+          initial={{ opacity: 0, y: 6 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: 6 }}
+          transition={{ duration: 0.16 }}
         >
           <button
-            className="absolute top-4 right-4 btn btn-icon btn-ghost"
+            type="button"
+            className="absolute top-3.5 right-3.5 btn btn-icon btn-ghost"
             onClick={onClose}
             aria-label="Close"
           >
             <X size={16} />
           </button>
 
-          <h2 className="text-lg font-semibold text-text-primary mb-1">
-            New Project
+          <h2 className="font-display text-lg font-semibold text-ink mb-1">
+            New research project
           </h2>
-          <p className="text-sm text-text-secondary mb-6">
-            Set up a new research project for your team.
+          <p className="font-serif text-sm text-slate mb-6">
+            Configure a manuscript workspace, target venue, and initial collaborators.
           </p>
 
-          <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
+          <form onSubmit={handleSubmit(onSubmit)} className="space-y-5">
             {error && (
-              <div className="rounded-[var(--radius)] bg-danger/10 border border-danger/20 px-4 py-3 text-sm text-danger">
+              <div className="rounded-[2px] bg-status-danger-bg border border-status-danger/30 px-3.5 py-2.5 font-display text-xs sm:text-sm text-status-danger">
                 {error}
               </div>
             )}
 
-            {/* Name */}
-            <div>
-              <label className="block text-sm font-medium text-text-secondary mb-1.5">
-                Project name *
-              </label>
-              <input
-                type="text"
-                placeholder="e.g. Attention Mechanism Survey"
-                {...register('name')}
-              />
-              {errors.name && (
-                <p className="mt-1 text-xs text-danger">{errors.name.message}</p>
-              )}
-            </div>
+            <FloatingInput
+              type="text"
+              label="Project name *"
+              error={errors.name?.message}
+              {...register('name')}
+            />
 
             {/* Description */}
             <div>
-              <label className="block text-sm font-medium text-text-secondary mb-1.5">
+              <label className="block font-display text-xs font-medium text-slate mb-1.5">
                 Description
               </label>
               <Controller
@@ -173,72 +166,43 @@ export function CreateProjectModal({
               />
             </div>
 
-            {/* Target venue */}
-            <div>
-              <label className="block text-sm font-medium text-text-secondary mb-1.5">
-                Target venue *
-              </label>
-              <select {...register('targetVenue')}>
-                <option value="">Select a venue type</option>
-                <option value="International Conferences">
-                  International Conferences
-                </option>
-                <option value="International Journals">
-                  International Journals
-                </option>
-                <option value="A* Conferences">A* Conferences</option>
-              </select>
-              {errors.targetVenue && (
-                <p className="mt-1 text-xs text-danger">
-                  {errors.targetVenue.message}
-                </p>
-              )}
-            </div>
+            <FloatingSelect
+              label="Target venue *"
+              error={errors.targetVenue?.message}
+              {...register('targetVenue')}
+            >
+              <option value="">Select a venue type</option>
+              <option value="International Conferences">
+                International Conferences
+              </option>
+              <option value="International Journals">
+                International Journals
+              </option>
+              <option value="A* Conferences">A* Conferences</option>
+            </FloatingSelect>
 
-            {/* Journal Quartile (shown only when International Journals is selected) */}
             {['International Journals', 'Journal'].includes(watch('targetVenue')) && (
-              <div>
-                <label className="block text-sm font-medium text-text-secondary mb-1.5">
-                  Journal Quartile
-                </label>
-                <select {...register('journalTier')}>
-                  <option value="">Select quartile (optional)</option>
-                  <option value="Q1">Q1 (Top 25%)</option>
-                  <option value="Q2">Q2 (Top 25%–50%)</option>
-                  <option value="Q3">Q3 (50%–75%)</option>
-                  <option value="Q4">Q4 (Bottom 25%)</option>
-                </select>
-              </div>
+              <FloatingSelect label="Journal quartile" {...register('journalTier')}>
+                <option value="">Select quartile (optional)</option>
+                <option value="Q1">Q1 (Top 25%)</option>
+                <option value="Q2">Q2 (Top 25%–50%)</option>
+                <option value="Q3">Q3 (50%–75%)</option>
+                <option value="Q4">Q4 (Bottom 25%)</option>
+              </FloatingSelect>
             )}
 
-            {/* Specific venue name */}
-            <div>
-              <label className="block text-sm font-medium text-text-secondary mb-1.5">
-                Target venue name (optional)
-              </label>
-              <input
-                type="text"
-                placeholder="e.g. IEEE Transactions, CVPR 2025, NeurIPS"
-                {...register('venueName')}
-              />
-            </div>
+            <FloatingInput
+              type="text"
+              label="Target venue name (optional)"
+              {...register('venueName')}
+            />
 
-            {/* LaTeX / Paper link */}
-            <div>
-              <label className="block text-sm font-medium text-text-secondary mb-1.5">
-                LaTeX / Paper link *
-              </label>
-              <input
-                type="url"
-                placeholder="https://... (e.g. TexPage, LaTeX)"
-                {...register('overleafLink')}
-              />
-              {errors.overleafLink && (
-                <p className="mt-1 text-xs text-danger">
-                  {errors.overleafLink.message}
-                </p>
-              )}
-            </div>
+            <FloatingInput
+              type="url"
+              label="LaTeX / Paper link *"
+              error={errors.overleafLink?.message}
+              {...register('overleafLink')}
+            />
 
             {/* Collaborators (optional multi-select) */}
             {existingUsers.length > 0 && (

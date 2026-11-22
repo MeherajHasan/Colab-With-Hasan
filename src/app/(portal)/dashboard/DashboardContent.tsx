@@ -2,10 +2,12 @@
 
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
+import { motion } from 'framer-motion';
 import { createClient } from '@/lib/supabase/client';
 import { isSupabaseConfigured } from '@/lib/supabase/config';
-import { Plus, UserPlus, Filter } from 'lucide-react';
-import { StatusBadge, VenueBadge, ProgressBar, CollaboratorBadge } from '@/components/ui';
+import { Plus, UserPlus, SlidersHorizontal } from 'lucide-react';
+import { CollaboratorBadge, PageHeader, type StatCardItem } from '@/components/ui';
+import { PageTransition } from '@/components/layout/PageTransition';
 import { ProjectCard } from '@/components/dashboard/ProjectCard';
 import { AddUserModal } from '@/components/modals/AddUserModal';
 import { CreateProjectModal } from '@/components/modals/CreateProjectModal';
@@ -198,84 +200,158 @@ export function DashboardContent({
     return true;
   });
 
+  // Summary metrics for the editorial header (non-clickable stat cards)
+  const totalTasks = projects.reduce(
+    (sum, p) => sum + (profile.is_owner ? p.taskCount : p.myTaskCount),
+    0
+  );
+  const completedTasks = projects.reduce(
+    (sum, p) => sum + (profile.is_owner ? p.completedTaskCount : p.myCompletedCount),
+    0
+  );
+  const completionPct =
+    totalTasks > 0 ? Math.round((completedTasks / totalTasks) * 100) : 0;
+  const activeCount = projects.filter((p) => p.status === 'Ongoing').length;
+  const underReviewCount = projects.filter(
+    (p) => p.status === 'Submitted' || p.status === 'Revision'
+  ).length;
+  const publishedOrAcceptedCount = projects.filter(
+    (p) => p.status === 'Published' || p.status === 'Accepted'
+  ).length;
+
+  const headerStats: StatCardItem[] = [
+    {
+      label: profile.is_owner ? 'Total manuscripts' : 'Assigned projects',
+      value: projects.length,
+      hint: `${activeCount} ongoing`,
+      accent: 'default',
+    },
+    {
+      label: 'Submitted & revision',
+      value: underReviewCount,
+      hint: 'Peer review pipeline',
+      accent: 'pending',
+    },
+    {
+      label: 'Accepted & published',
+      value: publishedOrAcceptedCount,
+      hint: 'Completed venues',
+      accent: 'published',
+    },
+    {
+      label: profile.is_owner ? 'Task completion' : 'My task progress',
+      value: `${completionPct}%`,
+      hint: `${completedTasks}/${totalTasks} tasks done`,
+      accent: 'signal',
+    },
+  ];
+
   return (
-    <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-8">
-      {/* Page header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-8">
-        <div>
-          <h1 className="text-2xl font-bold text-text-primary">
-            {profile.is_owner ? 'All Projects' : 'My Projects'}
-          </h1>
-          <p className="text-sm text-text-secondary mt-1">
-            {profile.is_owner
-              ? `${projects.length} project${projects.length !== 1 ? 's' : ''} across all collaborators`
-              : `${projects.length} project${projects.length !== 1 ? 's' : ''} you're part of`}
-          </p>
-        </div>
+    <PageTransition className="mx-auto max-w-7xl px-4 sm:px-6 xl:px-10 py-8 sm:py-10">
+      <PageHeader
+        sectionLabel={profile.is_owner ? 'Research workspace' : 'Collaborator workspace'}
+        title={profile.is_owner ? 'Research Projects' : 'My Assigned Projects'}
+        description={
+          profile.is_owner
+            ? `Coordinating ${projects.length} active manuscript${projects.length !== 1 ? 's' : ''} across ${allCollaborators.length} collaborator${allCollaborators.length !== 1 ? 's' : ''}.`
+            : `Tracking ${projects.length} research manuscript${projects.length !== 1 ? 's' : ''} you are contributing to.`
+        }
+        stats={headerStats}
+        actions={
+          profile.is_owner ? (
+            <>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm min-h-[40px]"
+                onClick={() => setShowAddUser(true)}
+              >
+                <UserPlus size={15} />
+                <span>Add user</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary min-h-[40px]"
+                onClick={() => setShowCreateProject(true)}
+              >
+                <Plus size={16} />
+                <span>New project</span>
+              </button>
+            </>
+          ) : undefined
+        }
+      />
 
-        {profile.is_owner && (
-          <div className="flex items-center gap-2">
-            <button
-              className="btn btn-secondary btn-sm"
-              onClick={() => setShowAddUser(true)}
-            >
-              <UserPlus size={15} />
-              Add User
-            </button>
-            <button
-              className="btn btn-primary"
-              onClick={() => setShowCreateProject(true)}
-            >
-              <Plus size={16} />
-              New Project
-            </button>
+      {/* Filter bar with animated layoutId pills */}
+      <section
+        aria-label="Filter projects"
+        className="mb-7 rounded-[2px] border border-hairline bg-surface/90 p-3.5 sm:p-4 space-y-3"
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 font-display text-xs font-medium text-slate mr-1">
+            <SlidersHorizontal size={13} className="text-signal" />
+            <span>Venue</span>
+          </span>
+          <div className="flex flex-wrap gap-1.5">
+            {venueOptions.map((opt) => {
+              const selected = venueFilter === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => setVenueFilter(opt.value)}
+                  className={`relative px-2.5 py-1.5 min-h-[34px] rounded-[2px] font-display text-xs font-medium transition-colors cursor-pointer ${
+                    selected
+                      ? 'text-white'
+                      : 'text-slate hover:text-ink border border-hairline bg-paper'
+                  }`}
+                >
+                  {selected && (
+                    <motion.span
+                      layoutId="venue-filter-pill"
+                      transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+                      className="absolute inset-0 rounded-[2px] bg-signal-solid"
+                    />
+                  )}
+                  <span className="relative z-10">{opt.label}</span>
+                </button>
+              );
+            })}
           </div>
-        )}
-      </div>
-
-      {/* Filter bar */}
-      <div className="flex flex-wrap items-center gap-3 mb-6">
-        <div className="flex items-center gap-1.5 text-sm text-text-muted">
-          <Filter size={14} />
-          <span>Filters</span>
         </div>
 
-        {/* Venue filter pills */}
-        <div className="flex flex-wrap gap-1.5">
-          {venueOptions.map((opt) => (
-            <button
-              key={opt.value}
-              onClick={() => setVenueFilter(opt.value)}
-              className={`px-3 py-1 rounded-full text-xs font-medium transition-colors ${
-                venueFilter === opt.value
-                  ? 'bg-accent text-white'
-                  : 'bg-bg-elevated text-text-secondary hover:text-text-primary border border-border'
-              }`}
-            >
-              {opt.label}
-            </button>
-          ))}
+        <div className="border-t border-hairline pt-3 flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 font-display text-xs font-medium text-slate mr-1">
+            <span className="w-1.5 h-1.5 bg-signal inline-block" aria-hidden="true" />
+            <span>Status</span>
+          </span>
+          <div className="flex flex-wrap gap-1.5">
+            {statusOptions.map((status) => {
+              const selected = statusFilter === status;
+              return (
+                <button
+                  key={status}
+                  type="button"
+                  onClick={() => setStatusFilter(status)}
+                  className={`relative px-2.5 py-1.5 min-h-[34px] rounded-[2px] font-display text-xs font-medium transition-colors cursor-pointer ${
+                    selected
+                      ? 'text-white'
+                      : 'text-slate hover:text-ink border border-hairline bg-paper'
+                  }`}
+                >
+                  {selected && (
+                    <motion.span
+                      layoutId="status-filter-pill"
+                      transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+                      className="absolute inset-0 rounded-[2px] bg-signal-solid"
+                    />
+                  )}
+                  <span className="relative z-10">{status}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
-
-        <div className="w-px h-5 bg-border hidden sm:block" />
-
-        {/* Status filter pills */}
-        <div className="flex flex-wrap gap-1.5">
-          {statusOptions.map((status) => (
-            <button
-              key={status}
-              onClick={() => setStatusFilter(status)}
-              className={`px-3 py-1 rounded-full text-xs font-medium transition-colors ${
-                statusFilter === status
-                  ? 'bg-accent text-white'
-                  : 'bg-bg-elevated text-text-secondary hover:text-text-primary border border-border'
-              }`}
-            >
-              {status}
-            </button>
-          ))}
-        </div>
-      </div>
+      </section>
 
       {/* Project grid */}
       {filteredProjects.length > 0 ? (
@@ -290,27 +366,28 @@ export function DashboardContent({
         </div>
       ) : (
         <div className="card text-center py-16">
-          <p className="text-text-muted text-lg mb-2">
+          <p className="font-display text-ink text-lg font-semibold mb-1.5">
             {projects.length === 0
               ? profile.is_owner
                 ? 'No projects yet'
                 : 'No projects assigned to you yet'
               : 'No projects match the current filters'}
           </p>
-          <p className="text-text-muted text-sm">
+          <p className="font-serif text-slate text-sm">
             {projects.length === 0 && profile.is_owner
-              ? 'Create your first project to get started.'
+              ? 'Create your first research project to begin coordinating milestones.'
               : projects.length === 0
                 ? 'Contact your project owner for an invitation.'
                 : 'Try adjusting the venue or status filters above.'}
           </p>
           {projects.length === 0 && profile.is_owner && (
             <button
-              className="btn btn-primary mt-4"
+              type="button"
+              className="btn btn-primary mt-5"
               onClick={() => setShowCreateProject(true)}
             >
               <Plus size={16} />
-              Create Project
+              <span>Create project</span>
             </button>
           )}
         </div>
@@ -318,56 +395,58 @@ export function DashboardContent({
 
       {/* All Collaborators section (Owner only) */}
       {profile.is_owner && allCollaborators.length > 0 && (
-        <div className="mt-12">
-          <h2 className="section-label">All Collaborators</h2>
-          <div className="card overflow-hidden">
+        <section className="mt-12">
+          <h2 className="section-label">All collaborators</h2>
+          <div className="rounded-[2px] border border-hairline bg-surface overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
                 <thead>
-                  <tr className="border-b border-border">
-                    <th className="text-left py-3 px-4 text-text-muted font-medium">
-                      Name
+                  <tr className="border-b border-hairline bg-paper/60">
+                    <th className="text-left py-3 px-4 font-display text-xs font-medium text-slate">
+                      Researcher
                     </th>
-                    <th className="text-left py-3 px-4 text-text-muted font-medium">
+                    <th className="text-left py-3 px-4 font-display text-xs font-medium text-slate">
                       Email
                     </th>
-                    <th className="text-left py-3 px-4 text-text-muted font-medium">
+                    <th className="text-left py-3 px-4 font-display text-xs font-medium text-slate">
                       Status
                     </th>
-                    <th className="text-left py-3 px-4 text-text-muted font-medium">
-                      Projects
+                    <th className="text-left py-3 px-4 font-display text-xs font-medium text-slate">
+                      Active projects
                     </th>
                   </tr>
                 </thead>
-                <tbody>
+                <tbody className="divide-y divide-hairline">
                   {allCollaborators.map((collab) => (
                     <tr
                       key={collab.id}
-                      className="border-b border-border/50 hover:bg-bg-elevated/50 transition-colors"
+                      className="hover:bg-glow-surface transition-colors"
                     >
                       <td className="py-3 px-4">
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2.5">
                           <CollaboratorBadge
                             name={collab.display_name}
                             src={collab.avatar_url}
                             size="sm"
                           />
-                          <span className="text-text-primary">
+                          <span className="font-display font-medium text-ink">
                             {collab.display_name}
                           </span>
                         </div>
                       </td>
-                      <td className="py-3 px-4 text-text-secondary">
+                      <td className="py-3 px-4 font-display text-xs sm:text-sm text-slate">
                         {collab.email}
                       </td>
                       <td className="py-3 px-4">
                         <span
-                          className={`badge ${collab.is_active ? 'badge-accepted' : 'badge-rejected'}`}
+                          className={`badge ${
+                            collab.is_active ? 'badge-accepted' : 'badge-rejected'
+                          }`}
                         >
                           {collab.is_active ? 'Active' : 'Inactive'}
                         </span>
                       </td>
-                      <td className="py-3 px-4 text-text-secondary">
+                      <td className="py-3 px-4 font-serif text-sm text-slate">
                         {collab.projectNames.length > 0
                           ? collab.projectNames.join(', ')
                           : '—'}
@@ -378,7 +457,7 @@ export function DashboardContent({
               </table>
             </div>
           </div>
-        </div>
+        </section>
       )}
 
       {/* Modals */}
@@ -391,6 +470,6 @@ export function DashboardContent({
           existingUsers={allCollaborators}
         />
       )}
-    </div>
+    </PageTransition>
   );
 }

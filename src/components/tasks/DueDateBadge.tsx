@@ -40,8 +40,8 @@ export function formatDueDate(date: string, today: string = todayInDhaka()): str
 
 /** Shared look for native <input type="date"> (globals.css doesn't style date inputs). */
 export const dateInputClass =
-  'bg-bg-secondary border border-border rounded-[var(--radius)] text-text-primary text-sm px-2.5 py-1.5 ' +
-  'focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20 transition-colors ' +
+  'bg-paper border border-hairline rounded-[2px] text-ink font-display text-sm px-2.5 py-1.5 ' +
+  'focus:border-signal focus:outline-none focus:ring-1 focus:ring-signal/40 transition-colors ' +
   '[color-scheme:dark] [.light_&]:[color-scheme:light] disabled:opacity-60';
 
 interface DueDateBadgeProps {
@@ -82,10 +82,10 @@ export function DueDateBadge({ dueDate, completed, compact = false }: DueDateBad
   }
 
   const toneClass = {
-    muted: 'text-text-muted border-border/50',
-    normal: 'text-text-secondary bg-bg-elevated border-border',
-    warning: 'text-warning bg-warning/10 border-warning/30',
-    danger: 'text-danger bg-danger/10 border-danger/30',
+    muted: 'text-slate border-hairline bg-paper',
+    normal: 'text-slate bg-paper border-hairline',
+    warning: 'text-status-pending bg-status-pending-bg border-status-pending/30',
+    danger: 'text-status-danger bg-status-danger-bg border-status-danger/30',
   }[tone];
 
   const title = completed ? `Was due ${pretty} (completed)` : label;
@@ -93,7 +93,7 @@ export function DueDateBadge({ dueDate, completed, compact = false }: DueDateBad
   return (
     <span
       title={title}
-      className={`inline-flex flex-shrink-0 items-center gap-1 rounded border font-medium whitespace-nowrap ${
+      className={`inline-flex shrink-0 items-center gap-1 rounded-[2px] border font-display tabular-nums font-medium whitespace-nowrap ${
         compact ? 'px-1.5 py-0.5 text-[10px]' : 'px-2 py-0.5 text-xs'
       } ${toneClass}`}
     >

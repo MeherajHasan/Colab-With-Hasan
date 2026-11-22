@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useRef } from 'react';
+import { motion } from 'framer-motion';
 import {
   ExternalLink,
   Plus,
@@ -20,6 +21,7 @@ import {
   ConfirmDialog,
   FormattedText,
 } from '@/components/ui';
+import { PageTransition } from '@/components/layout/PageTransition';
 import { TaskList } from '@/components/tasks/TaskList';
 import { DynamicTaskBuilder } from '@/components/tasks/DynamicTaskBuilder';
 import { TaskDetailPanel } from '@/components/tasks/TaskDetailPanel';
@@ -481,25 +483,32 @@ export function ProjectDetailContent({
     setRemovingMember(null);
   }
 
+  const totalTopLevel = topLevelTasks.length;
+  const completedTopLevel = topLevelTasks.filter((t) => t.status === 'completed').length;
+  const pendingTopLevel = totalTopLevel - completedTopLevel;
+  const projectCompletionPct =
+    totalTopLevel > 0 ? Math.round((completedTopLevel / totalTopLevel) * 100) : 0;
+
   return (
-    <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8 py-8">
+    <PageTransition className="mx-auto max-w-6xl px-4 sm:px-6 xl:px-10 py-8 sm:py-10">
       {/* Breadcrumb */}
-      <div className="flex items-center gap-1.5 text-sm text-text-muted mb-6">
-        <Link href="/dashboard" className="hover:text-text-primary transition-colors">
+      <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 font-display text-xs text-slate mb-5">
+        <Link href="/dashboard" className="hover:text-signal transition-colors">
           Dashboard
         </Link>
-        <ChevronRight size={14} />
-        <span className="text-text-primary">{project.name}</span>
-      </div>
+        <ChevronRight size={13} />
+        <span className="text-ink font-medium truncate">{project.name}</span>
+      </nav>
 
       {/* Project header */}
-      <div className="card mb-6">
+      <header className="rounded-[2px] border border-hairline bg-surface p-5 sm:p-6 mb-6">
         <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
-          <div className="flex-1">
-            <div className="flex items-center gap-3 flex-wrap mb-2">
-              <h1 className="text-2xl font-bold text-text-primary">
-                {project.name}
-              </h1>
+          <div className="flex-1 min-w-0">
+            <div className="flex items-center gap-2 flex-wrap mb-2.5">
+              <span className="inline-flex items-center gap-1.5 font-display text-xs font-medium text-slate mr-1">
+                <span aria-hidden="true" className="inline-block w-1.5 h-1.5 bg-signal" />
+                <span>Manuscript workspace</span>
+              </span>
               <StatusBadge status={project.status} />
               <VenueBadge
                 venue={project.target_venue}
@@ -514,19 +523,23 @@ export function ProjectDetailContent({
               />
             </div>
 
+            <h1 className="font-display font-semibold text-ink tracking-tight leading-[1.15] text-[clamp(1.45rem,2.4vw,2rem)] mb-3">
+              {project.name}
+            </h1>
+
             {project.description && (
-              <FormattedText content={project.description} className="mb-3" />
+              <FormattedText content={project.description} className="mb-4" />
             )}
 
-            <div className="flex flex-wrap items-center gap-4 text-sm">
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-2 pt-3 border-t border-hairline text-sm">
               <a
                 href={project.overleaf_link}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 text-accent hover:underline"
+                className="inline-flex items-center gap-1.5 font-display text-xs sm:text-sm font-medium text-signal hover:underline"
               >
                 <ExternalLink size={14} />
-                Open Paper / LaTeX
+                <span>Open Paper / LaTeX</span>
               </a>
 
               {(() => {
@@ -559,9 +572,9 @@ export function ProjectDetailContent({
                     : project.target_venue);
 
                 return (
-                  <span className="text-text-secondary">
+                  <span className="font-serif text-sm text-slate">
                     {statusPrefixMap[project.status] || 'Targeting'}:{' '}
-                    <em className="text-text-primary">{venueDisplay}</em>
+                    <em className="text-ink not-italic font-medium">{venueDisplay}</em>
                     {project.publication_link && (
                       <>
                         {' — '}
@@ -569,7 +582,7 @@ export function ProjectDetailContent({
                           href={project.publication_link}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="text-accent hover:underline"
+                          className="font-display text-xs sm:text-sm text-signal hover:underline"
                         >
                           {project.status === 'Published'
                             ? 'View publication →'
@@ -584,74 +597,111 @@ export function ProjectDetailContent({
           </div>
 
           {isOwner && (
-            <div className="flex items-center gap-2 flex-shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
+                type="button"
                 className="btn btn-secondary btn-sm"
                 onClick={() => setShowEditProject(true)}
               >
                 <Edit3 size={14} />
-                Edit
+                <span>Edit</span>
               </button>
               <button
+                type="button"
                 className="btn btn-secondary btn-sm"
                 onClick={() => setShowArchiveConfirm(true)}
               >
                 <Archive size={14} />
-                Archive
+                <span>Archive</span>
               </button>
               <button
+                type="button"
                 className="btn btn-danger btn-sm"
                 onClick={() => setShowDeleteConfirm(true)}
               >
                 <Trash2 size={14} />
-                Delete
+                <span>Delete</span>
               </button>
             </div>
           )}
         </div>
-      </div>
+
+        {/* Summary stat strip (non-clickable info cards with hover illumination) */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-5 pt-5 border-t border-hairline">
+          <div className="stat-card cursor-default rounded-[2px] border border-hairline bg-paper px-3.5 py-2.5">
+            <div className="font-display text-[11px] font-medium text-slate">Completion</div>
+            <div className="font-display tabular-nums text-xl font-semibold text-signal mt-0.5">
+              {projectCompletionPct}%
+            </div>
+          </div>
+          <div className="stat-card cursor-default rounded-[2px] border border-hairline bg-paper px-3.5 py-2.5">
+            <div className="font-display text-[11px] font-medium text-slate">Completed tasks</div>
+            <div className="font-display tabular-nums text-xl font-semibold text-status-published mt-0.5">
+              {completedTopLevel}
+            </div>
+          </div>
+          <div className="stat-card cursor-default rounded-[2px] border border-hairline bg-paper px-3.5 py-2.5">
+            <div className="font-display text-[11px] font-medium text-slate">Remaining tasks</div>
+            <div className="font-display tabular-nums text-xl font-semibold text-ink mt-0.5">
+              {pendingTopLevel}
+            </div>
+          </div>
+          <div className="stat-card cursor-default rounded-[2px] border border-hairline bg-paper px-3.5 py-2.5">
+            <div className="font-display text-[11px] font-medium text-slate">Team members</div>
+            <div className="font-display tabular-nums text-xl font-semibold text-ink mt-0.5">
+              {members.length}
+            </div>
+          </div>
+        </div>
+      </header>
 
       {/* Members + Progress */}
-      <div className="card mb-6">
-        <div className="flex items-center justify-between mb-4">
-          <h2 className="section-label !mb-0">Team Members</h2>
+      <section className="card mb-6">
+        <div className="flex items-center justify-between gap-3 mb-4">
+          <h2 className="section-label !mb-0">Team members</h2>
           {isOwner && (
             <button
+              type="button"
               className="btn btn-secondary btn-sm"
               onClick={() => setShowAddCollaborator(true)}
             >
               <UserPlus size={14} />
-              Add Collaborator
+              <span>Add collaborator</span>
             </button>
           )}
         </div>
 
-        <div className="space-y-3">
+        <div className="space-y-2.5">
           {memberProgress.map((member) => (
             <div
               key={member.id}
-              className="flex items-center gap-3 p-3 rounded-[var(--radius)] bg-bg-primary"
+              className="flex items-center gap-3 p-3 rounded-[2px] border border-hairline bg-paper"
             >
-              <CollaboratorBadge name={member.display_name} src={member.avatar_url} size="md" />
+              <CollaboratorBadge
+                name={member.display_name}
+                src={member.avatar_url}
+                size="md"
+              />
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-2">
-                  <span className="text-sm font-medium text-text-primary truncate">
+                  <span className="font-display text-sm font-medium text-ink truncate">
                     {member.display_name}
                   </span>
                   {member.is_owner && (
-                    <span className="badge badge-venue text-[10px]">Owner</span>
+                    <span className="badge badge-venue text-[10px]">Principal</span>
                   )}
                 </div>
                 <ProgressBar
                   value={member.completedCount}
                   max={member.taskCount}
                   showLabel
-                  className="mt-1"
+                  className="mt-1.5"
                 />
               </div>
               {isOwner && !member.is_owner && (
                 <button
-                  className="btn btn-ghost btn-sm text-text-muted hover:text-danger"
+                  type="button"
+                  className="btn btn-ghost btn-sm text-slate hover:text-status-danger"
                   onClick={() => setRemovingMember(member)}
                 >
                   Remove
@@ -660,50 +710,59 @@ export function ProjectDetailContent({
             </div>
           ))}
         </div>
-      </div>
+      </section>
 
-      {/* Tasks section (with an Activity tab) */}
-      <div className="flex items-center justify-between gap-3 mb-4">
+      {/* Tasks / Activity switcher with layoutId highlight */}
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
         <div
           role="tablist"
           aria-label="Project sections"
-          className="inline-flex items-center gap-0.5 rounded-[var(--radius)] border border-border bg-bg-secondary p-0.5"
+          className="inline-flex items-center gap-1 rounded-[2px] border border-hairline bg-surface p-1"
         >
           {(
             [
               { id: 'tasks', label: 'Tasks', icon: ListChecks },
               { id: 'activity', label: 'Activity', icon: History },
             ] as const
-          ).map(({ id, label, icon: Icon }) => (
-            <button
-              key={id}
-              type="button"
-              role="tab"
-              id={`project-tab-${id}`}
-              aria-selected={view === id}
-              aria-controls={`project-panel-${id}`}
-              onClick={() => setView(id)}
-              className={`inline-flex items-center gap-1.5 rounded-[calc(var(--radius)-2px)] px-3 py-1.5 text-sm font-medium transition-colors ${
-                view === id
-                  ? 'bg-bg-elevated text-text-primary shadow-sm'
-                  : 'text-text-muted hover:text-text-primary'
-              }`}
-            >
-              <Icon size={14} />
-              {label}
-            </button>
-          ))}
+          ).map(({ id, label, icon: Icon }) => {
+            const active = view === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                id={`project-tab-${id}`}
+                aria-selected={active}
+                aria-controls={`project-panel-${id}`}
+                onClick={() => setView(id)}
+                className={`relative inline-flex items-center gap-1.5 rounded-[2px] px-3.5 py-1.5 min-h-[36px] font-display text-xs sm:text-sm font-medium transition-colors cursor-pointer ${
+                  active ? 'text-white' : 'text-slate hover:text-ink'
+                }`}
+              >
+                {active && (
+                  <motion.span
+                    layoutId="project-view-tab"
+                    transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+                    className="absolute inset-0 rounded-[2px] bg-signal-solid"
+                  />
+                )}
+                <Icon size={14} className="relative z-10" />
+                <span className="relative z-10">{label}</span>
+              </button>
+            );
+          })}
         </div>
         {isProjectMember && (
           <button
-            className="btn btn-primary btn-sm"
+            type="button"
+            className="btn btn-primary btn-sm min-h-[38px]"
             onClick={() => {
               setSelectedAssigneeForBuilder(isOwner ? null : currentUser.id);
               setShowTaskBuilder(true);
             }}
           >
             <Plus size={14} />
-            {isOwner ? 'Add Tasks' : 'Add Task'}
+            <span>{isOwner ? 'Add tasks' : 'Add task'}</span>
           </button>
         )}
       </div>
@@ -837,6 +896,6 @@ export function ProjectDetailContent({
         confirmLabel="Remove"
         variant="warning"
       />
-    </div>
+    </PageTransition>
   );
 }
