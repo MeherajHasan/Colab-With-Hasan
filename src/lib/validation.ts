@@ -117,21 +117,38 @@ const subtaskInput = z.object({
   description: text(LIMITS.taskDescription, 'Subtask description').optional(),
 });
 
-export const createTaskBatchSchema = z.object({
-  projectId: idSchema,
-  assignedTo: idSchema,
-  isSequential: z.boolean(),
-  tasks: z
-    .array(
-      z.object({
-        title: requiredText(LIMITS.taskTitle, 'Task title'),
-        description: text(LIMITS.taskDescription, 'Task description').optional(),
-        dueDate: dueDateSchema.optional(),
-        subtasks: z.array(subtaskInput).max(LIMITS.subtasksPerTask, 'Too many subtasks.').optional(),
-      })
-    )
-    .min(1, 'Add at least one task.')
-    .max(LIMITS.tasksPerBatch, 'Too many tasks at once.'),
+export const createTaskBatchSchema = z
+  .object({
+    projectId: idSchema,
+    assignedTo: idSchema.optional(),
+    assigneeIds: z
+      .array(idSchema)
+      .min(1, 'Please select at least one collaborator.')
+      .max(LIMITS.collaboratorsPerProject, 'Too many assignees.')
+      .optional(),
+    isSequential: z.boolean(),
+    tasks: z
+      .array(
+        z.object({
+          title: requiredText(LIMITS.taskTitle, 'Task title'),
+          description: text(LIMITS.taskDescription, 'Task description').optional(),
+          dueDate: dueDateSchema.optional(),
+          subtasks: z.array(subtaskInput).max(LIMITS.subtasksPerTask, 'Too many subtasks.').optional(),
+        })
+      )
+      .min(1, 'Add at least one task.')
+      .max(LIMITS.tasksPerBatch, 'Too many tasks at once.'),
+  })
+  .refine((v) => Boolean(v.assignedTo || (v.assigneeIds && v.assigneeIds.length > 0)), {
+    message: 'Please select at least one collaborator.',
+    path: ['assigneeIds'],
+  });
+
+export const updateTaskAssigneesSchema = z.object({
+  assigneeIds: z
+    .array(idSchema)
+    .min(1, 'Select at least one collaborator.')
+    .max(LIMITS.collaboratorsPerProject, 'Too many assignees.'),
 });
 
 export const editTaskSchema = z.object({

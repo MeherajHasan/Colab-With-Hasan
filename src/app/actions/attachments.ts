@@ -7,6 +7,8 @@ import { createClient } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { check, idSchema } from '@/lib/validation';
 import { logActivity, quoteTitle } from '@/lib/activity';
+import { createInAppNotification } from '@/lib/notify';
+import { getTaskAssigneeIds } from '@/lib/task-assignees-server';
 import type { TaskAttachment } from '@/lib/types';
 
 // File attachments on tasks (table public.task_attachments, private bucket "task-attachments").
@@ -101,9 +103,16 @@ async function canViewProject(admin: Admin, projectId: string, userId: string, i
   return Boolean(data);
 }
 
-/** Same rule as commenting: only the task's assignee or the Owner. */
-function canUploadToTask(task: { assigned_to: string | null }, userId: string, isOwner: boolean) {
-  return isOwner || task.assigned_to === userId;
+/** Same rule as commenting: any assignee on this task (including shared tasks) or the Owner. */
+async function canUploadToTask(
+  admin: Admin,
+  task: { id: string; assigned_to: string | null },
+  userId: string,
+  isOwner: boolean
+) {
+  if (isOwner) return true;
+  const assigneeIds = await getTaskAssigneeIds(admin, task);
+  return assigneeIds.includes(userId);
 }
 
 async function countAttachments(admin: Admin, taskId: string) {
@@ -154,8 +163,8 @@ export async function createAttachmentUpload(input: {
 
   const task = await getTask(admin, taskId);
   if (!task) return { error: 'Task not found.' };
-  if (!canUploadToTask(task, userId, isOwner)) {
-    return { error: 'Only the assigned collaborator or the Owner can attach files to this task.' };
+  if (!(await canUploadToTask(admin, task, userId, isOwner))) {
+    return { error: 'Only an assigned collaborator or the Owner can attach files to this task.' };
   }
 
   const { count, error: countError } = await countAttachments(admin, taskId);
@@ -195,8 +204,8 @@ export async function saveAttachment(input: {
 
   const task = await getTask(admin, taskId);
   if (!task) return { error: 'Task not found.' };
-  if (!canUploadToTask(task, userId, isOwner)) {
-    return { error: 'Only the assigned collaborator or the Owner can attach files to this task.' };
+  if (!(await canUploadToTask(admin, task, userId, isOwner))) {
+    return { error: 'Only an assigned collaborator or the Owner can attach files to this task.' };
   }
 
   // Never trust the client: the path must live under this task's folder
@@ -252,15 +261,50 @@ export async function saveAttachment(input: {
 
   const { data: uploader } = await admin.from('profiles').select('display_name').eq('id', userId).single();
 
-  after(() =>
-    logActivity({
+  after(async () => {
+    await logActivity({
       projectId: task.project_id,
       actorId: userId,
       action: 'attachment_added',
       taskId: task.id,
       summary: `attached ${quoteTitle(fileName)} to ${quoteTitle(task.title)}`,
-    })
-  );
+    });
+
+    // Notify co-assignees and Owner about the uploaded file (especially important on shared tasks)
+    try {
+      const notifyAdmin = createAdminClient();
+      const [assigneeIds, projectRes] = await Promise.all([
+        getTaskAssigneeIds(notifyAdmin, task),
+        notifyAdmin.from('projects').select('owner_id').eq('id', task.project_id).maybeSingle(),
+      ]);
+
+      const recipients = new Set<string>();
+      for (const id of assigneeIds) {
+        if (id !== userId) recipients.add(id);
+      }
+      if (!isOwner && projectRes.data?.owner_id && projectRes.data.owner_id !== userId) {
+        recipients.add(projectRes.data.owner_id as string);
+      }
+
+      if (recipients.size > 0) {
+        const uploaderLabel = uploader?.display_name || 'A collaborator';
+        await Promise.all(
+          [...recipients].map((recipientId) =>
+            createInAppNotification({
+              userId: recipientId,
+              type: 'task_updated',
+              title: `File attached to "${task.title}"`,
+              message: `${uploaderLabel} attached "${fileName}" to "${task.title}".`,
+              projectId: task.project_id,
+              taskId: task.id,
+            })
+          )
+        );
+      }
+    } catch (notifErr) {
+      console.error('saveAttachment notification error:', notifErr);
+    }
+  });
 
   return {
     attachment: { ...(row as TaskAttachment), uploader_name: uploader?.display_name ?? null },

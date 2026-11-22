@@ -6,6 +6,7 @@ import { sendEmail, otpEmailHtml, taskAssignmentEmailHtml } from '@/lib/email';
 import { revalidatePath } from 'next/cache';
 import crypto from 'crypto';
 import { removeAvatarFiles } from '@/lib/attachment-files';
+import { removeUserFromTaskAssignees } from '@/lib/task-assignees-server';
 import {
   check,
   idSchema,
@@ -439,9 +440,9 @@ export async function deleteUser(userId: string) {
       return { error: 'Cannot delete an owner account.' };
     }
 
-    // 1. Unassign their tasks
+    // 1. Unassign their tasks (preserves shared tasks for remaining co-assignees)
     await Promise.all([
-      admin.from('tasks').update({ assigned_to: null }).eq('assigned_to', userId),
+      removeUserFromTaskAssignees(admin, userId),
       admin.from('tasks').update({ completed_by: null }).eq('completed_by', userId),
     ]);
 

@@ -1,9 +1,10 @@
 'use client';
 
 import { useState } from 'react';
-import { Plus } from 'lucide-react';
+import { Plus, Users } from 'lucide-react';
 import { TaskRow } from './TaskRow';
 import { CollaboratorBadge } from '@/components/ui';
+import { isSharedTask } from '@/lib/task-assignees';
 import type { Profile, Task } from '@/lib/types';
 
 interface TaskListProps {
@@ -14,7 +15,11 @@ interface TaskListProps {
   commentCountMap: Record<string, number>;
   onTaskClick: (task: Task) => void;
   projectOwner: string;
-  onToggleTask?: (taskId: string, newStatus: 'pending' | 'completed') => void;
+  onToggleTask?: (
+    taskId: string,
+    newStatus: 'pending' | 'completed',
+    options?: { targetUserId?: string; overrideAll?: boolean }
+  ) => void;
   onToggleSequential?: (taskId: string, isSequential: boolean) => void;
   onReorderTasks?: (data: {
     draggedTaskId: string;
@@ -52,14 +57,15 @@ export function TaskList({
   };
 
   const handleDragStart = (e: React.DragEvent, task: Task) => {
-    if (!isOwner) return;
+    // Shared multi-assignee tasks are managed via "Manage Assignees" so drag-drop can't accidentally strip co-assignees
+    if (!isOwner || isSharedTask(task)) return;
     setDraggedTaskId(task.id);
     e.dataTransfer.setData('text/plain', task.id);
     e.dataTransfer.effectAllowed = 'move';
   };
 
   const handleDragOverTask = (e: React.DragEvent, task: Task) => {
-    if (!isOwner || !draggedTaskId || draggedTaskId === task.id) return;
+    if (!isOwner || !draggedTaskId || draggedTaskId === task.id || isSharedTask(task)) return;
     e.preventDefault();
     e.stopPropagation();
     e.dataTransfer.dropEffect = 'move';
@@ -83,7 +89,7 @@ export function TaskList({
   };
 
   const handleDropOnTask = (e: React.DragEvent, targetTask: Task) => {
-    if (!isOwner) return;
+    if (!isOwner || isSharedTask(targetTask)) return;
     e.preventDefault();
     e.stopPropagation();
 
@@ -103,7 +109,7 @@ export function TaskList({
   };
 
   const handleDragOverCard = (e: React.DragEvent, assigneeId: string) => {
-    if (!isOwner || !draggedTaskId) return;
+    if (!isOwner || !draggedTaskId || assigneeId === 'shared') return;
     e.preventDefault();
     e.dataTransfer.dropEffect = 'move';
     if (dragOverAssignee !== assigneeId) {
@@ -126,7 +132,7 @@ export function TaskList({
   };
 
   const handleDropOnCard = (e: React.DragEvent, assigneeId: string) => {
-    if (!isOwner) return;
+    if (!isOwner || assigneeId === 'shared') return;
     e.preventDefault();
     const sourceTaskId = draggedTaskId || e.dataTransfer.getData('text/plain');
     if (!sourceTaskId) {
@@ -144,8 +150,9 @@ export function TaskList({
   return (
     <div className="space-y-6">
       {Object.entries(tasksByAssignee).map(([assigneeId, assigneeTasks]) => {
-        const member = members.find((m) => m.id === assigneeId);
+        const isSharedGroup = assigneeId === 'shared';
         const isUnassigned = assigneeId === 'unassigned';
+        const member = !isSharedGroup && !isUnassigned ? members.find((m) => m.id === assigneeId) : undefined;
         const isTargetCard = dragOverAssignee === assigneeId;
 
         return (
@@ -155,14 +162,28 @@ export function TaskList({
             onDragLeave={(e) => handleDragLeaveCard(e, assigneeId)}
             onDrop={(e) => handleDropOnCard(e, assigneeId)}
             className={`card transition-all ${
+              isSharedGroup ? 'border-signal/40' : ''
+            } ${
               isTargetCard && !dragOverTaskId
                 ? 'border-signal bg-glow-surface ring-1 ring-signal/50'
                 : ''
             }`}
           >
             {/* Assignee header */}
-            <div className="flex items-center gap-2 mb-4 pb-3 border-b border-hairline">
-              {!isUnassigned && member ? (
+            <div className="flex items-center gap-2 mb-4 pb-3 border-b border-hairline flex-wrap">
+              {isSharedGroup ? (
+                <>
+                  <span className="w-6 h-6 rounded-[2px] border border-signal/35 bg-signal-dim text-signal inline-flex items-center justify-center shrink-0">
+                    <Users size={13} />
+                  </span>
+                  <span className="font-display text-sm font-semibold text-ink">
+                    Shared tasks
+                  </span>
+                  <span className="font-serif text-xs text-slate">
+                    Each assigned collaborator checks off their own part
+                  </span>
+                </>
+              ) : !isUnassigned && member ? (
                 <>
                   <CollaboratorBadge name={member.display_name} src={member.avatar_url} size="sm" />
                   <span className="font-display text-sm font-semibold text-ink">
@@ -238,6 +259,7 @@ export function TaskList({
                     task={task}
                     subtasks={subtaskMap[task.id] || []}
                     siblings={assigneeTasks}
+                    members={members}
                     currentUser={currentUser}
                     commentCount={commentCountMap[task.id] || 0}
                     onClick={() => onTaskClick(task)}

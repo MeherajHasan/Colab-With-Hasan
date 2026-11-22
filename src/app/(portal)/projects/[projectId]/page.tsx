@@ -3,6 +3,7 @@ import { createAdminClient } from '@/lib/supabase/admin';
 import { redirect, notFound } from 'next/navigation';
 import { ProjectDetailContent } from './ProjectDetailContent';
 import { isSupabaseConfigured } from '@/lib/supabase/config';
+import { fetchTaskAssigneesMap } from '@/lib/task-assignees-server';
 import {
   mockProjects,
   mockProjectMembers,
@@ -166,7 +167,15 @@ export default async function ProjectDetailPage({
     }
   }
 
-  const tasks = tasksRes.data || [];
+  const rawTasks = tasksRes.data || [];
+  const assigneesMap = await fetchTaskAssigneesMap(
+    admin,
+    rawTasks.map((t) => t.id as string)
+  );
+  const tasks = rawTasks.map((t) => ({
+    ...t,
+    assignees: assigneesMap ? assigneesMap.get(t.id as string) || [] : undefined,
+  }));
 
   // Comment counts per task (fetched in the parallel batch above)
   const commentCounts = commentCountsRes.data;

@@ -5,8 +5,8 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { X, Loader2, Plus, Trash2, ChevronDown, ChevronRight, AlertTriangle, Info } from 'lucide-react';
-import { RichTextarea, CollaboratorBadge, FloatingInput, FloatingSelect } from '@/components/ui';
+import { X, Loader2, Plus, Trash2, ChevronDown, ChevronRight, AlertTriangle, Info, Users, Check } from 'lucide-react';
+import { RichTextarea, CollaboratorBadge, FloatingInput } from '@/components/ui';
 import { createTaskBatch } from '@/app/actions/tasks';
 import { todayInDhaka, dateInputClass } from './DueDateBadge';
 import type { Profile } from '@/lib/types';
@@ -29,7 +29,7 @@ const taskSchema = z.object({
 });
 
 const batchSchema = z.object({
-  assignedTo: z.string().min(1, 'Please select a collaborator.'),
+  assigneeIds: z.array(z.string()).min(1, 'Please select at least one collaborator.'),
   isSequential: z.boolean(),
   tasks: z.array(taskSchema).min(1, 'Add at least one task.'),
 });
@@ -55,22 +55,37 @@ export function DynamicTaskBuilder({
   const [expandedSubtasks, setExpandedSubtasks] = useState<Record<number, boolean>>({});
 
   const isOwner = currentUser.is_owner;
-  const initialAssignee = isOwner ? defaultAssigneeId || '' : currentUser.id;
+  const initialAssignees = isOwner
+    ? defaultAssigneeId
+      ? [defaultAssigneeId]
+      : []
+    : [currentUser.id];
 
   const {
     register,
     handleSubmit,
     control,
+    setValue,
     formState: { errors, isSubmitting },
     watch,
   } = useForm<BatchValues>({
     resolver: zodResolver(batchSchema),
     defaultValues: {
-      assignedTo: initialAssignee,
+      assigneeIds: initialAssignees,
       isSequential: false,
       tasks: [{ title: '', description: '', dueDate: '', subtasks: [] }],
     },
   });
+
+  const selectedAssigneeIds = watch('assigneeIds') || [];
+
+  const toggleAssignee = (memberId: string) => {
+    if (!isOwner) return;
+    const next = selectedAssigneeIds.includes(memberId)
+      ? selectedAssigneeIds.filter((id) => id !== memberId)
+      : [...selectedAssigneeIds, memberId];
+    setValue('assigneeIds', next, { shouldValidate: true });
+  };
 
   const { fields, append, remove } = useFieldArray({
     control,
@@ -81,9 +96,10 @@ export function DynamicTaskBuilder({
 
   async function onSubmit(values: BatchValues) {
     setError(null);
+    const targetIds = isOwner ? values.assigneeIds : [currentUser.id];
     const result = await createTaskBatch({
       projectId,
-      assignedTo: isOwner ? values.assignedTo : currentUser.id,
+      assigneeIds: targetIds,
       isSequential: values.isSequential,
       tasks: values.tasks.map((t) => ({
         title: t.title,
@@ -164,18 +180,75 @@ export function DynamicTaskBuilder({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
                 <div>
                   {isOwner ? (
-                    <FloatingSelect
-                      label="Assign to *"
-                      error={errors.assignedTo?.message}
-                      {...register('assignedTo')}
-                    >
-                      <option value="">Select a team member</option>
-                      {assignableMembers.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.display_name} {m.is_owner ? '(Principal)' : ''}
-                        </option>
-                      ))}
-                    </FloatingSelect>
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-display text-xs font-medium text-slate">
+                          Assign to * (select 1 or more)
+                        </span>
+                        {selectedAssigneeIds.length > 0 && (
+                          <span className="inline-flex items-center gap-1 font-display tabular-nums text-[11px] font-medium text-signal">
+                            <Users size={11} />
+                            {selectedAssigneeIds.length === 1
+                              ? '1 member'
+                              : `${selectedAssigneeIds.length} · Shared`}
+                          </span>
+                        )}
+                      </div>
+                      <div
+                        className={`max-h-36 overflow-y-auto rounded-[2px] border bg-paper p-1.5 space-y-1 ${
+                          errors.assigneeIds ? 'border-status-danger' : 'border-hairline'
+                        }`}
+                      >
+                        {assignableMembers.map((m) => {
+                          const checked = selectedAssigneeIds.includes(m.id);
+                          return (
+                            <button
+                              key={m.id}
+                              type="button"
+                              onClick={() => toggleAssignee(m.id)}
+                              className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-[2px] border text-left transition-colors cursor-pointer ${
+                                checked
+                                  ? 'border-signal/60 bg-signal-dim/50 text-ink'
+                                  : 'border-transparent hover:bg-glow-surface text-slate hover:text-ink'
+                              }`}
+                            >
+                              <span
+                                className={`w-4 h-4 rounded-[2px] border flex items-center justify-center shrink-0 transition-colors ${
+                                  checked
+                                    ? 'border-signal bg-signal text-white'
+                                    : 'border-hairline bg-surface'
+                                }`}
+                              >
+                                {checked && <Check size={11} />}
+                              </span>
+                              <CollaboratorBadge
+                                name={m.display_name}
+                                src={m.avatar_url}
+                                size="sm"
+                              />
+                              <span className="font-display text-xs font-medium truncate flex-1">
+                                {m.display_name}
+                              </span>
+                              {m.is_owner && (
+                                <span className="font-display text-[10px] text-signal shrink-0">
+                                  Principal
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {selectedAssigneeIds.length > 1 && (
+                        <p className="font-serif text-[11px] text-slate">
+                          Shared task: every selected member checks off their own part individually.
+                        </p>
+                      )}
+                      {errors.assigneeIds && (
+                        <p className="font-display text-xs text-status-danger">
+                          {errors.assigneeIds.message}
+                        </p>
+                      )}
+                    </div>
                   ) : (
                     <div className="flex items-center gap-2.5 p-2.5 rounded-[2px] bg-paper border border-hairline">
                       <CollaboratorBadge name={currentUser.display_name} src={currentUser.avatar_url} size="sm" />
@@ -187,11 +260,6 @@ export function DynamicTaskBuilder({
                           Assigned to yourself
                         </span>
                       </div>
-                      <input
-                        type="hidden"
-                        {...register('assignedTo')}
-                        value={currentUser.id}
-                      />
                     </div>
                   )}
                 </div>

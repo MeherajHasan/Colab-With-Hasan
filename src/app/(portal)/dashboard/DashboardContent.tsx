@@ -138,11 +138,17 @@ export function DashboardContent({
         if (row?.user_id === profile.id) scheduleRefresh();
       });
 
+    // Multi-assignee sign-off & assignment changes keep per-member progress bars live
+    const taskAssigneesChannel = supabase
+      .channel(`dashboard-task-assignees-${profile.id}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'task_assignees' }, scheduleRefresh);
+
     const channels = [
       tasksChannel.subscribe(),
       projectsChannel.subscribe(),
       membersChannel.subscribe(),
       myNotificationsChannel.subscribe(),
+      taskAssigneesChannel.subscribe(),
     ];
 
     // Catch up on anything missed while the tab was in the background (browsers may

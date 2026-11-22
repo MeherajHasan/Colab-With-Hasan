@@ -7,6 +7,7 @@ import { after } from 'next/server';
 import { createInAppNotification } from '@/lib/notify';
 import { collectAttachmentPaths, removeAttachmentFiles } from '@/lib/attachment-files';
 import { logActivity, quoteTitle } from '@/lib/activity';
+import { removeUserFromTaskAssignees } from '@/lib/task-assignees-server';
 import { check, idSchema, createProjectSchema, editProjectSchema } from '@/lib/validation';
 
 // ---- Helpers ----
@@ -421,12 +422,8 @@ export async function removeCollaborator(projectId: string, userId: string) {
       return { error: removeError.message };
     }
 
-    // Unassign their tasks (FR9a)
-    await admin
-      .from('tasks')
-      .update({ assigned_to: null })
-      .eq('project_id', projectId)
-      .eq('assigned_to', userId);
+    // Unassign their tasks (preserves shared tasks for remaining co-assignees; recomputes completion)
+    await removeUserFromTaskAssignees(admin, userId, projectId);
 
     after(async () => {
       const [name] = await displayNames(admin, [userId]);

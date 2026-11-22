@@ -11,7 +11,6 @@ import {
   Loader2,
   Send,
   Check,
-  Lock,
   Reply,
   CornerDownRight,
   Link2,
@@ -22,7 +21,7 @@ import {
   toggleTaskStatus,
   editTask,
   toggleTaskSequential,
-  reassignTask,
+  updateTaskAssignees,
   deleteTask,
   resetTaskProgress,
   addComment,
@@ -33,6 +32,13 @@ import { TaskAttachments } from '@/components/tasks/TaskAttachments';
 import { DueDateEditor } from '@/components/tasks/DueDateEditor';
 import { createClient } from '@/lib/supabase/client';
 import { isSupabaseConfigured } from '@/lib/supabase/config';
+import {
+  getAssigneeIds,
+  getAssigneeRecords,
+  getCompletionSummary,
+  isSharedTask,
+  isUserAssigned,
+} from '@/lib/task-assignees';
 import { useRouter } from 'next/navigation';
 import type { Profile, Task, Comment } from '@/lib/types';
 
@@ -44,6 +50,11 @@ interface TaskDetailPanelProps {
   projectId: string;
   onClose: () => void;
   onUpdateTask?: (taskId: string, updates: Partial<Task>) => void;
+  onToggleTask?: (
+    taskId: string,
+    newStatus: 'pending' | 'completed',
+    options?: { targetUserId?: string; overrideAll?: boolean }
+  ) => void;
   onToggleSequential?: (taskId: string, isSequential: boolean) => void;
 }
 
@@ -55,6 +66,7 @@ export function TaskDetailPanel({
   projectId,
   onClose,
   onUpdateTask,
+  onToggleTask,
   onToggleSequential,
 }: TaskDetailPanelProps) {
   const [currentTitle, setCurrentTitle] = useState(task.title);
@@ -74,6 +86,10 @@ export function TaskDetailPanel({
   const [editDesc, setEditDesc] = useState(task.description || '');
   const [savingEdit, setSavingEdit] = useState(false);
   const [showReassign, setShowReassign] = useState(false);
+  const [draftAssigneeIds, setDraftAssigneeIds] = useState<string[]>(() => getAssigneeIds(task));
+  const [savingAssignees, setSavingAssignees] = useState(false);
+  const [assigneeError, setAssigneeError] = useState<string | null>(null);
+  const [togglingMemberId, setTogglingMemberId] = useState<string | null>(null);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [showResetConfirm, setShowResetConfirm] = useState(false);
   const router = useRouter();
@@ -86,12 +102,15 @@ export function TaskDetailPanel({
   }, [task.id, task.title, task.description]);
 
   const isOwner = currentUser.is_owner;
-  const isAssignee = task.assigned_to === currentUser.id;
+  const assigneeRecords = getAssigneeRecords(task);
+  const shared = isSharedTask(task);
+  const summary = getCompletionSummary(task);
+  const isAssignee = isUserAssigned(task, currentUser.id);
   const isCreator = Boolean(task.created_by && task.created_by === currentUser.id);
   const canComment = isAssignee || isOwner;
   const canEdit = isOwner || isCreator;
   const canDelete = isOwner || isCreator;
-  const assignee = members.find((m) => m.id === task.assigned_to);
+  const assignee = members.find((m) => m.id === (assigneeRecords[0]?.user_id ?? task.assigned_to));
 
   // Fetch comments
   useEffect(() => {
@@ -244,14 +263,51 @@ export function TaskDetailPanel({
     // No router.refresh(): editTask's revalidatePath already sends the fresh page.
   }
 
-  async function handleReassign(newUserId: string) {
-    onUpdateTask?.(task.id, { assigned_to: newUserId });
-    const res = await reassignTask(task.id, newUserId);
+  async function handleSaveAssignees() {
+    if (draftAssigneeIds.length === 0) {
+      setAssigneeError('Select at least one collaborator.');
+      return;
+    }
+    setSavingAssignees(true);
+    setAssigneeError(null);
+
+    const res = await updateTaskAssignees(task.id, draftAssigneeIds);
+    setSavingAssignees(false);
+    if (res?.error) {
+      setAssigneeError(res.error);
+      return;
+    }
+
     setShowReassign(false);
-    // On success the action's revalidatePath already sends the fresh page;
-    // only re-sync manually if it failed, to undo the optimistic reassignment.
-    if (res?.error) router.refresh();
-    onClose();
+    router.refresh();
+  }
+
+  async function handleMemberSignOffToggle(targetUserId: string, currentlyDone: boolean) {
+    if (togglingMemberId) return;
+    const nextStatus: 'pending' | 'completed' = currentlyDone ? 'pending' : 'completed';
+    setTogglingMemberId(targetUserId);
+
+    const opts = isOwner ? { targetUserId } : undefined;
+    onToggleTask?.(task.id, nextStatus, opts);
+
+    const res = await toggleTaskStatus(task.id, nextStatus, opts);
+    setTogglingMemberId(null);
+    if (res?.error) {
+      onToggleTask?.(task.id, currentlyDone ? 'completed' : 'pending', opts);
+      console.error(res.error);
+    }
+  }
+
+  async function handleOverrideCompleteAll() {
+    if (togglingMemberId) return;
+    setTogglingMemberId('__all__');
+    onToggleTask?.(task.id, 'completed', { overrideAll: true });
+    const res = await toggleTaskStatus(task.id, 'completed', { overrideAll: true });
+    setTogglingMemberId(null);
+    if (res?.error) {
+      router.refresh();
+      console.error(res.error);
+    }
   }
 
   async function handleDelete() {
@@ -414,36 +470,151 @@ export function TaskDetailPanel({
               )}
             </div>
 
-            {/* Status + Assignee info */}
+            {/* Status + Assignee(s) info */}
             <div className="grid grid-cols-2 gap-4">
               <div>
                 <span className="section-label">Status</span>
-                <span
-                  className={`badge ${task.status === 'completed' ? 'badge-accepted' : 'badge-ongoing'}`}
-                >
-                  {task.status === 'completed' ? 'Completed' : 'Pending'}
-                </span>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span
+                    className={`badge ${task.status === 'completed' ? 'badge-accepted' : 'badge-ongoing'}`}
+                  >
+                    {task.status === 'completed' ? 'Completed' : 'Pending'}
+                  </span>
+                  {shared && (
+                    <span className="font-display tabular-nums text-xs text-slate">
+                      {summary.completedCount}/{summary.totalCount} signed off
+                    </span>
+                  )}
+                </div>
               </div>
               <div>
-                <span className="section-label">Assigned to</span>
+                <span className="section-label">
+                  {shared ? `Assigned (${assigneeRecords.length})` : 'Assigned to'}
+                </span>
                 <div className="flex items-center gap-2">
-                  {assignee ? (
+                  {shared ? (
+                    <div className="flex -space-x-1.5">
+                      {assigneeRecords.slice(0, 5).map((rec) => {
+                        const m = members.find((u) => u.id === rec.user_id);
+                        if (!m) return null;
+                        const done = Boolean(rec.completed_at) || task.status === 'completed';
+                        return (
+                          <CollaboratorBadge
+                            key={rec.user_id}
+                            name={m.display_name}
+                            src={m.avatar_url}
+                            size="sm"
+                            className={`ring-2 ${done ? 'ring-status-published' : 'ring-surface'}`}
+                          />
+                        );
+                      })}
+                    </div>
+                  ) : assignee ? (
                     <>
                       <CollaboratorBadge
                         name={assignee.display_name}
                         src={assignee.avatar_url}
                         size="sm"
                       />
-                      <span className="text-sm text-text-primary">
+                      <span className="font-display text-sm text-ink">
                         {assignee.display_name}
                       </span>
                     </>
                   ) : (
-                    <span className="text-sm text-warning">Unassigned</span>
+                    <span className="font-display text-sm text-status-pending">Unassigned</span>
                   )}
                 </div>
               </div>
             </div>
+
+            {/* Model B Individual Sign-Off Breakdown (shown for shared tasks with 2+ assignees) */}
+            {shared && (
+              <div className="rounded-[2px] border border-hairline bg-paper p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="section-label !mb-0">
+                    Individual sign-off ({summary.completedCount}/{summary.totalCount})
+                  </span>
+                  {isOwner && !summary.isAllDone && (
+                    <button
+                      type="button"
+                      onClick={handleOverrideCompleteAll}
+                      disabled={togglingMemberId !== null}
+                      className="btn btn-secondary btn-xs"
+                    >
+                      {togglingMemberId === '__all__' ? (
+                        <Loader2 size={12} className="animate-spin" />
+                      ) : (
+                        <Check size={12} />
+                      )}
+                      <span>Complete all</span>
+                    </button>
+                  )}
+                </div>
+                <div className="space-y-1.5">
+                  {assigneeRecords.map((rec) => {
+                    const person = members.find((m) => m.id === rec.user_id);
+                    const done = Boolean(rec.completed_at) || task.status === 'completed';
+                    const canToggleThis = isOwner || rec.user_id === currentUser.id;
+                    const busy = togglingMemberId === rec.user_id;
+                    return (
+                      <div
+                        key={rec.user_id}
+                        className="flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-[2px] border border-hairline bg-surface"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <button
+                            type="button"
+                            disabled={!canToggleThis || togglingMemberId !== null}
+                            onClick={() => handleMemberSignOffToggle(rec.user_id, done)}
+                            title={
+                              canToggleThis
+                                ? done
+                                  ? 'Mark pending'
+                                  : 'Mark done'
+                                : 'Only this member or the Principal can toggle their sign-off'
+                            }
+                            className={`shrink-0 w-4 h-4 rounded-[2px] border flex items-center justify-center transition-colors ${
+                              done
+                                ? 'border-status-published bg-status-published text-paper'
+                                : canToggleThis
+                                  ? 'border-hairline bg-paper hover:border-signal'
+                                  : 'border-hairline bg-paper opacity-50'
+                            }`}
+                          >
+                            {busy ? (
+                              <Loader2 size={10} className="animate-spin" />
+                            ) : done ? (
+                              <Check size={10} />
+                            ) : null}
+                          </button>
+                          <CollaboratorBadge
+                            name={person?.display_name || '?'}
+                            src={person?.avatar_url}
+                            size="sm"
+                          />
+                          <span className="font-display text-xs sm:text-sm text-ink truncate">
+                            {person?.display_name || 'Former member'}
+                            {rec.user_id === currentUser.id && (
+                              <span className="ml-1 text-[11px] text-slate">(You)</span>
+                            )}
+                          </span>
+                        </div>
+                        <span
+                          className={`badge text-[10px] shrink-0 ${
+                            done ? 'badge-published' : 'badge-ongoing'
+                          }`}
+                        >
+                          {done ? 'Done' : 'Pending'}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+                <p className="font-serif text-[11px] text-slate">
+                  This shared task is marked complete once every assigned collaborator signs off. Each member can upload files and delete only their own uploads.
+                </p>
+              </div>
+            )}
 
             {/* Due date */}
             <div>
@@ -525,11 +696,16 @@ export function TaskDetailPanel({
                 {isOwner && (
                   <>
                     <button
+                      type="button"
                       className="btn btn-secondary btn-sm"
-                      onClick={() => setShowReassign(true)}
+                      onClick={() => {
+                        setDraftAssigneeIds(getAssigneeIds(task));
+                        setAssigneeError(null);
+                        setShowReassign(true);
+                      }}
                     >
                       <UserCheck size={14} />
-                      Reassign
+                      <span>Manage assignees</span>
                     </button>
                     <button
                       className="btn btn-secondary btn-sm"
@@ -687,45 +863,123 @@ export function TaskDetailPanel({
                   </button>
                 </div>
               ) : (
-                <div className="mt-3 p-3 rounded-[var(--radius)] bg-bg-primary border border-border/60 text-xs text-text-muted text-center leading-relaxed">
-                  Only the assigned collaborator ({assignee?.display_name || 'assignee'}) and the project owner can comment on or complete this task.
+                <div className="mt-3 p-3 rounded-[2px] bg-paper border border-hairline font-serif text-xs text-slate text-center leading-relaxed">
+                  Only assigned collaborators and the project owner can check off, attach files, or comment on this task.
                 </div>
               )}
             </div>
           </div>
 
-          {/* Reassign dropdown */}
+          {/* Manage Assignees multi-select overlay (Owner only) */}
           {showReassign && (
-            <div className="absolute inset-0 bg-bg-secondary/95 z-10 flex flex-col p-5">
-              <div className="flex items-center justify-between mb-4">
-                <h3 className="text-lg font-semibold text-text-primary">
-                  Reassign Task
-                </h3>
+            <div className="absolute inset-0 bg-surface/98 z-10 flex flex-col p-5">
+              <div className="flex items-center justify-between mb-2">
+                <div>
+                  <h3 className="font-display text-lg font-semibold text-ink">
+                    Manage assignees
+                  </h3>
+                  <p className="font-serif text-xs text-slate mt-0.5">
+                    Select one collaborator for a solo task or multiple for a shared task (each signs off individually).
+                  </p>
+                </div>
                 <button
+                  type="button"
                   className="btn btn-icon btn-ghost"
                   onClick={() => setShowReassign(false)}
+                  aria-label="Close"
                 >
                   <X size={16} />
                 </button>
               </div>
-              <div className="space-y-2">
+
+              {assigneeError && (
+                <div className="my-3 rounded-[2px] bg-status-danger-bg border border-status-danger/30 px-3 py-2 font-display text-xs text-status-danger">
+                  {assigneeError}
+                </div>
+              )}
+
+              <div className="flex-1 overflow-y-auto space-y-1.5 my-4">
                 {members
-                  .filter((m) => m.is_active && m.id !== task.assigned_to)
-                  .map((m) => (
-                    <button
-                      key={m.id}
-                      className="w-full flex items-center gap-3 p-3 rounded-[var(--radius)] bg-bg-primary hover:bg-bg-elevated transition-colors text-left"
-                      onClick={() => handleReassign(m.id)}
-                    >
-                      <CollaboratorBadge name={m.display_name} src={m.avatar_url} size="md" />
-                      <div>
-                        <p className="text-sm font-medium text-text-primary">
-                          {m.display_name}
-                        </p>
-                        <p className="text-xs text-text-muted">{m.email}</p>
-                      </div>
-                    </button>
-                  ))}
+                  .filter((m) => m.is_active)
+                  .map((m) => {
+                    const selected = draftAssigneeIds.includes(m.id);
+                    const prevRecord = assigneeRecords.find((r) => r.user_id === m.id);
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => {
+                          setAssigneeError(null);
+                          setDraftAssigneeIds((prev) =>
+                            prev.includes(m.id)
+                              ? prev.filter((id) => id !== m.id)
+                              : [...prev, m.id]
+                          );
+                        }}
+                        className={`w-full flex items-center gap-3 p-3 rounded-[2px] border transition-colors text-left cursor-pointer ${
+                          selected
+                            ? 'border-signal bg-signal-dim/40'
+                            : 'border-hairline bg-paper hover:bg-glow-surface'
+                        }`}
+                      >
+                        <span
+                          className={`w-4 h-4 rounded-[2px] border flex items-center justify-center shrink-0 ${
+                            selected
+                              ? 'border-signal bg-signal text-white'
+                              : 'border-hairline bg-surface'
+                          }`}
+                        >
+                          {selected && <Check size={11} />}
+                        </span>
+                        <CollaboratorBadge name={m.display_name} src={m.avatar_url} size="md" />
+                        <div className="flex-1 min-w-0">
+                          <p className="font-display text-sm font-medium text-ink truncate">
+                            {m.display_name}
+                            {m.is_owner && (
+                              <span className="ml-1.5 badge badge-venue text-[10px]">Principal</span>
+                            )}
+                          </p>
+                          <p className="font-display text-xs text-slate truncate">{m.email}</p>
+                        </div>
+                        {prevRecord?.completed_at && (
+                          <span className="badge badge-published text-[10px] shrink-0">
+                            Signed off
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+              </div>
+
+              <div className="pt-3 border-t border-hairline flex items-center justify-between gap-2">
+                <span className="font-display tabular-nums text-xs text-slate">
+                  {draftAssigneeIds.length} selected
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => setShowReassign(false)}
+                    disabled={savingAssignees}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={handleSaveAssignees}
+                    disabled={savingAssignees || draftAssigneeIds.length === 0}
+                  >
+                    {savingAssignees ? (
+                      <>
+                        <Loader2 size={14} className="animate-spin" />
+                        <span>Saving…</span>
+                      </>
+                    ) : (
+                      'Save assignees'
+                    )}
+                  </button>
+                </div>
               </div>
             </div>
           )}

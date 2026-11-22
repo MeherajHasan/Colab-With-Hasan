@@ -37,6 +37,13 @@ import { reorderTasks, toggleTaskSequential } from '@/app/actions/tasks';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { createClient } from '@/lib/supabase/client';
+import {
+  getAssigneeIds,
+  getAssigneeRecords,
+  hasUserCompleted,
+  isSharedTask,
+  isUserAssigned,
+} from '@/lib/task-assignees';
 import type { Profile, Project, Task } from '@/lib/types';
 
 interface ProjectDetailContentProps {
@@ -245,31 +252,91 @@ export function ProjectDetailContent({
       })
       .subscribe();
 
+    // Separate channel for multi-assignee sign-offs / reassignment updates
+    const assigneesChannel = supabase
+      .channel(`project-task-assignees-${project.id}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'task_assignees' }, (payload) => {
+        const tid =
+          ((payload.new as { task_id?: string } | null)?.task_id) ||
+          ((payload.old as { task_id?: string } | null)?.task_id);
+        if (tid && !taskListRef.current.some((t) => t.id === tid)) return;
+        scheduleProjectRefresh();
+      })
+      .subscribe();
+
     return () => {
       if (timer) clearTimeout(timer);
       supabase.removeChannel(channel);
       supabase.removeChannel(commentsChannel);
       supabase.removeChannel(projectChannel);
+      supabase.removeChannel(assigneesChannel);
     };
   }, [project.id, router, currentUser.id]);
 
-  const handleToggleTask = (taskId: string, newStatus: 'pending' | 'completed') => {
+  const handleToggleTask = (
+    taskId: string,
+    newStatus: 'pending' | 'completed',
+    options?: { targetUserId?: string; overrideAll?: boolean }
+  ) => {
+    const nowIso = new Date().toISOString();
+
     setTaskList((prev) => {
       const target = prev.find((t) => t.id === taskId);
       if (!target) return prev;
 
-      return prev.map((t) => {
+      const records = getAssigneeRecords(target);
+      const isShared = records.length > 1;
+      const isCallerAssigned = records.some((r) => r.user_id === currentUser.id);
+      const useOverrideAll =
+        isShared &&
+        currentUser.is_owner &&
+        (options?.overrideAll === true || (!options?.targetUserId && !isCallerAssigned));
+
+      let nextOverallStatus: 'pending' | 'completed' = newStatus;
+      let nextAssignees = records;
+
+      if (!isShared || useOverrideAll) {
+        nextOverallStatus = newStatus;
+        nextAssignees = records.map((r) => ({
+          ...r,
+          completed_at: newStatus === 'completed' ? nowIso : null,
+          completed_by: newStatus === 'completed' ? currentUser.id : null,
+        }));
+      } else {
+        const targetUid =
+          currentUser.is_owner && options?.targetUserId
+            ? options.targetUserId
+            : currentUser.id;
+        nextAssignees = records.map((r) =>
+          r.user_id === targetUid
+            ? {
+                ...r,
+                completed_at: newStatus === 'completed' ? nowIso : null,
+                completed_by: newStatus === 'completed' ? currentUser.id : null,
+              }
+            : r
+        );
+        const allDone =
+          nextAssignees.length > 0 && nextAssignees.every((r) => Boolean(r.completed_at));
+        nextOverallStatus = allDone ? 'completed' : 'pending';
+      }
+
+      const revertedFromCompleted =
+        target.status === 'completed' && nextOverallStatus === 'pending';
+
+      const updated = prev.map((t) => {
         if (t.id === taskId) {
           return {
             ...t,
-            status: newStatus,
-            completed_at: newStatus === 'completed' ? new Date().toISOString() : null,
-            completed_by: newStatus === 'completed' ? currentUser.id : null,
+            status: nextOverallStatus,
+            completed_at: nextOverallStatus === 'completed' ? nowIso : null,
+            completed_by: nextOverallStatus === 'completed' ? currentUser.id : null,
+            assignees: nextAssignees,
           };
         }
-        // If unchecking a sequential task, immediately revert downstream sequential tasks
+        // If overall status reverted from completed to pending on a sequential task, immediately revert downstream tasks + their sign-offs
         if (
-          newStatus === 'pending' &&
+          revertedFromCompleted &&
           target.is_sequential &&
           t.is_sequential &&
           t.parent_task_id === target.parent_task_id &&
@@ -277,13 +344,23 @@ export function ProjectDetailContent({
         ) {
           return {
             ...t,
-            status: 'pending',
+            status: 'pending' as const,
             completed_at: null,
             completed_by: null,
+            assignees: t.assignees
+              ? t.assignees.map((a) => ({ ...a, completed_at: null, completed_by: null }))
+              : t.assignees,
           };
         }
         return t;
       });
+
+      const refreshedSelected = updated.find((t) => t.id === taskId);
+      if (refreshedSelected) {
+        setSelectedTask((sel) => (sel && sel.id === taskId ? refreshedSelected : sel));
+      }
+
+      return updated;
     });
   };
 
@@ -438,8 +515,15 @@ export function ProjectDetailContent({
       subtaskMap[t.parent_task_id!].push(t);
     });
 
-  // Group by assigned_to, initializing members for drop targets
+  // Group top-level tasks:
+  // - 2+ assignees -> dedicated 'shared' card at the top
+  // - 1 assignee   -> that member's card
+  // - 0 assignees  -> 'unassigned' card
   const tasksByAssignee: Record<string, Task[]> = {};
+  const sharedTasks = topLevelTasks.filter((t) => isSharedTask(t));
+  if (sharedTasks.length > 0) {
+    tasksByAssignee['shared'] = sharedTasks;
+  }
 
   const sortedMembers = [...members].sort((a, b) => {
     if (a.is_owner && !b.is_owner) return -1;
@@ -452,7 +536,9 @@ export function ProjectDetailContent({
   });
 
   topLevelTasks.forEach((t) => {
-    const key = t.assigned_to || 'unassigned';
+    if (isSharedTask(t)) return;
+    const ids = getAssigneeIds(t);
+    const key = ids[0] || 'unassigned';
     if (!tasksByAssignee[key]) tasksByAssignee[key] = [];
     tasksByAssignee[key].push(t);
   });
@@ -461,10 +547,10 @@ export function ProjectDetailContent({
     delete tasksByAssignee['unassigned'];
   }
 
-  // Per-member progress
+  // Per-member progress (counts solo + shared tasks they belong to, using Model B individual sign-off)
   const memberProgress = members.map((m) => {
-    const memberTasks = topLevelTasks.filter((t) => t.assigned_to === m.id);
-    const completed = memberTasks.filter((t) => t.status === 'completed').length;
+    const memberTasks = topLevelTasks.filter((t) => isUserAssigned(t, m.id));
+    const completed = memberTasks.filter((t) => hasUserCompleted(t, m.id)).length;
     return { ...m, taskCount: memberTasks.length, completedCount: completed };
   });
 
@@ -830,6 +916,7 @@ export function ProjectDetailContent({
           projectId={project.id}
           onClose={() => setSelectedTask(null)}
           onUpdateTask={handleUpdateTask}
+          onToggleTask={handleToggleTask}
           onToggleSequential={handleToggleSequential}
         />
       )}

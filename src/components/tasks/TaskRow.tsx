@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Check,
@@ -14,20 +14,32 @@ import {
   Unlink2,
 } from 'lucide-react';
 import { toggleTaskStatus, deleteTask } from '@/app/actions/tasks';
-import { ConfirmDialog } from '@/components/ui';
+import { ConfirmDialog, CollaboratorBadge } from '@/components/ui';
 import { DueDateBadge } from './DueDateBadge';
+import {
+  getAssigneeRecords,
+  getCompletionSummary,
+  hasUserCompleted,
+  isSharedTask,
+  isUserAssigned,
+} from '@/lib/task-assignees';
 import type { Profile, Task } from '@/lib/types';
 
 interface TaskRowProps {
   task: Task;
   subtasks: Task[];
   siblings: Task[];
+  members?: Profile[];
   currentUser: Profile;
   commentCount: number;
   onClick: () => void;
   projectOwner: string;
   isSubtask?: boolean;
-  onToggleTask?: (taskId: string, newStatus: 'pending' | 'completed') => void;
+  onToggleTask?: (
+    taskId: string,
+    newStatus: 'pending' | 'completed',
+    options?: { targetUserId?: string; overrideAll?: boolean }
+  ) => void;
   onToggleSequential?: (taskId: string, isSequential: boolean) => void;
   onDragStart?: (e: React.DragEvent, task: Task) => void;
   onDragOver?: (e: React.DragEvent, task: Task) => void;
@@ -42,6 +54,7 @@ export function TaskRow({
   task,
   subtasks,
   siblings,
+  members = [],
   currentUser,
   commentCount,
   onClick,
@@ -58,21 +71,28 @@ export function TaskRow({
   dragOverIndicator = null,
 }: TaskRowProps) {
   const [expanded, setExpanded] = useState(false);
-  const [optimisticStatus, setOptimisticStatus] = useState(task.status);
   const [showUncheckWarning, setShowUncheckWarning] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [toggling, setToggling] = useState(false);
 
-  useEffect(() => {
-    setOptimisticStatus(task.status);
-  }, [task.status]);
-
   const isOwner = currentUser.is_owner;
-  const isAssignee = task.assigned_to === currentUser.id;
+  const shared = isSharedTask(task);
+  const assigneeRecords = getAssigneeRecords(task);
+  const isAssignee = isUserAssigned(task, currentUser.id);
   const isCreator = Boolean(task.created_by && task.created_by === currentUser.id);
   const canInteract = isAssignee || isOwner;
   const canDelete = isOwner || isCreator;
+
+  // Under Model B:
+  // - If shared and caller IS assigned: checkbox reflects caller's OWN sign-off
+  // - Otherwise (solo task, or Owner override when not personally assigned): reflects overall task status
+  const useOwnerOverrideAll = shared && isOwner && !isAssignee;
+  const myChecked = shared && isAssignee
+    ? hasUserCompleted(task, currentUser.id)
+    : task.status === 'completed';
+  const isOverallCompleted = task.status === 'completed';
+  const summary = getCompletionSummary(task);
 
   // Compute lock state: locked if sequential and any prior sibling is still pending
   const isLocked =
@@ -84,23 +104,22 @@ export function TaskRow({
         s.status === 'pending'
     );
 
-  const isCompleted = optimisticStatus === 'completed';
-
-  // Find how many downstream tasks would be affected by unchecking
-  const downstreamCount = task.is_sequential
-    ? siblings.filter(
-        (s) =>
-          s.is_sequential &&
-          s.order_index > task.order_index &&
-          s.status === 'completed'
-      ).length
-    : 0;
+  // Find how many downstream tasks would be affected by unchecking (only if overall task is currently completed)
+  const downstreamCount =
+    task.is_sequential && isOverallCompleted
+      ? siblings.filter(
+          (s) =>
+            s.is_sequential &&
+            s.order_index > task.order_index &&
+            s.status === 'completed'
+        ).length
+      : 0;
 
   async function handleToggle() {
     if (isLocked || !canInteract || toggling) return;
 
-    // If unchecking a sequential task with downstream completed tasks, warn first
-    if (isCompleted && downstreamCount > 0) {
+    // Warn before unchecking if it will revert a completed sequential task with downstream completed tasks
+    if (myChecked && isOverallCompleted && downstreamCount > 0) {
       setShowUncheckWarning(true);
       return;
     }
@@ -110,23 +129,21 @@ export function TaskRow({
 
   async function performToggle() {
     setToggling(true);
-    const newStatus = isCompleted ? 'pending' : 'completed';
+    const nextStatus: 'pending' | 'completed' = myChecked ? 'pending' : 'completed';
+    const opts = useOwnerOverrideAll ? { overrideAll: true } : undefined;
 
-    // 1. Instant optimistic update across UI
-    setOptimisticStatus(newStatus);
-    onToggleTask?.(task.id, newStatus);
+    // 1. Instant optimistic update in parent
+    onToggleTask?.(task.id, nextStatus, opts);
     setShowUncheckWarning(false);
 
     // 2. Persist to server
-    const result = await toggleTaskStatus(task.id, newStatus);
+    const result = await toggleTaskStatus(task.id, nextStatus, opts);
 
     if (result.error) {
       // Roll back on error
-      setOptimisticStatus(task.status);
-      onToggleTask?.(task.id, task.status);
+      onToggleTask?.(task.id, myChecked ? 'completed' : 'pending', opts);
       console.error(result.error);
     }
-    // No router.refresh(): toggleTaskStatus's revalidatePath already sends the fresh page.
 
     setToggling(false);
   }
@@ -146,7 +163,7 @@ export function TaskRow({
   return (
     <>
       <div
-        draggable={isOwner && !isSubtask}
+        draggable={isOwner && !isSubtask && !shared}
         onDragStart={(e) => onDragStart?.(e, task)}
         onDragOver={(e) => onDragOver?.(e, task)}
         onDragLeave={(e) => onDragLeave?.(e, task)}
@@ -170,8 +187,8 @@ export function TaskRow({
           <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-signal z-10 shadow-[0_0_8px_var(--glow-outer)] pointer-events-none" />
         )}
 
-        {/* Drag handle (Owner only, top-level tasks) */}
-        {isOwner && !isSubtask && (
+        {/* Drag handle (Owner only, non-shared top-level tasks) */}
+        {isOwner && !isSubtask && !shared && (
           <div
             className="cursor-grab active:cursor-grabbing text-slate hover:text-ink p-0.5 -ml-1 transition-colors shrink-0"
             title="Drag to relocate or reorder task"
@@ -191,7 +208,7 @@ export function TaskRow({
           className={`shrink-0 w-5 h-5 rounded-[2px] border flex items-center justify-center transition-all ${
             isLocked
               ? 'border-hairline bg-paper cursor-not-allowed'
-              : isCompleted
+              : myChecked
                 ? 'border-status-published bg-status-published cursor-pointer'
                 : canInteract
                   ? 'border-hairline bg-paper hover:border-signal cursor-pointer'
@@ -201,14 +218,22 @@ export function TaskRow({
             isLocked
               ? `Complete "${previousTask?.title || 'the previous task'}" first`
               : !canInteract
-                ? 'Only the assigned collaborator or project owner can check/uncheck this task'
-                : undefined
+                ? 'Only assigned collaborators or the project owner can check/uncheck this task'
+                : shared
+                  ? useOwnerOverrideAll
+                    ? myChecked
+                      ? 'Owner override: reopen for all assignees'
+                      : 'Owner override: mark complete for all assignees'
+                    : myChecked
+                      ? 'You completed your part — click to uncheck'
+                      : 'Mark your part as done'
+                  : undefined
           }
         >
           <AnimatePresence>
             {isLocked ? (
               <Lock size={10} className="text-slate" />
-            ) : isCompleted ? (
+            ) : myChecked ? (
               <motion.div
                 initial={{ scale: 0, opacity: 0 }}
                 animate={{ scale: 1, opacity: 1 }}
@@ -228,7 +253,7 @@ export function TaskRow({
         >
           <span
             className={`font-display text-sm ${
-              isCompleted
+              isOverallCompleted
                 ? 'text-slate line-through'
                 : isLocked
                   ? 'text-slate'
@@ -238,8 +263,9 @@ export function TaskRow({
             {task.title}
           </span>
 
-          {/* Owner badge if completed by Owner override */}
-          {task.completed_by &&
+          {/* Owner badge if completed by Owner override on a solo task */}
+          {!shared &&
+            task.completed_by &&
             task.completed_by !== task.assigned_to &&
             task.completed_by === projectOwner && (
               <span className="ml-2 font-display text-[10px] text-slate bg-paper border border-hairline px-1.5 py-0.5 rounded-[2px]">
@@ -247,10 +273,47 @@ export function TaskRow({
               </span>
             )}
 
+          {/* Shared task individual sign-off progress chip + avatar stack */}
+          {shared && (
+            <span className="ml-2 inline-flex items-center gap-1.5 align-middle">
+              <span
+                title={`${summary.completedCount} of ${summary.totalCount} assignees signed off`}
+                className={`inline-flex items-center px-1.5 py-0.5 rounded-[2px] border font-display tabular-nums text-[10px] font-medium ${
+                  summary.isAllDone
+                    ? 'bg-status-published-bg text-status-published border-status-published/30'
+                    : summary.completedCount > 0
+                      ? 'bg-signal-dim text-signal border-signal/35'
+                      : 'bg-paper text-slate border-hairline'
+                }`}
+              >
+                {summary.completedCount}/{summary.totalCount}
+              </span>
+              <span className="hidden sm:inline-flex -space-x-1">
+                {assigneeRecords.slice(0, 4).map((rec) => {
+                  const person = members.find((m) => m.id === rec.user_id);
+                  if (!person) return null;
+                  const done = Boolean(rec.completed_at) || isOverallCompleted;
+                  return (
+                    <CollaboratorBadge
+                      key={rec.user_id}
+                      name={person.display_name}
+                      email={`${person.display_name} — ${done ? 'Done' : 'Pending'}`}
+                      src={person.avatar_url}
+                      size="sm"
+                      className={`!w-5 !h-5 !text-[9px] ring-2 ${
+                        done ? 'ring-status-published' : 'ring-surface opacity-75'
+                      }`}
+                    />
+                  );
+                })}
+              </span>
+            </span>
+          )}
+
           {/* Due date */}
           {task.due_date && (
             <span className="ml-2 inline-flex align-middle">
-              <DueDateBadge dueDate={task.due_date} completed={isCompleted} compact />
+              <DueDateBadge dueDate={task.due_date} completed={isOverallCompleted} compact />
             </span>
           )}
         </div>
@@ -354,11 +417,12 @@ export function TaskRow({
             {subtasks
               .sort((a, b) => a.order_index - b.order_index)
               .map((st) => (
-                <TaskRow
+                  <TaskRow
                   key={st.id}
                   task={st}
                   subtasks={[]}
                   siblings={subtasks}
+                  members={members}
                   currentUser={currentUser}
                   commentCount={0}
                   onClick={onClick}

@@ -1,9 +1,11 @@
 // Daily job (Vercel Cron, see vercel.json): reminds assignees about pending tasks that are
 // due tomorrow (or today, in case a run was missed) in Asia/Dhaka. Each task is reminded once.
+// For shared tasks (Model B), notifies every active assignee who has NOT yet completed their part.
 import { timingSafeEqual } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { createInAppNotification } from '@/lib/notify';
+import { fetchTaskAssigneesMap } from '@/lib/task-assignees-server';
 
 // Hobby plan functions without Fluid compute stop at 60s
 export const maxDuration = 60;
@@ -42,7 +44,7 @@ function isAuthorized(header: string | null, secret: string): boolean {
 type DueTask = {
   id: string;
   title: string;
-  assigned_to: string;
+  assigned_to: string | null;
   project_id: string;
   due_date: string;
   projects: { name: string; archived_at: string | null } | { name: string; archived_at: string | null }[] | null;
@@ -71,7 +73,6 @@ export async function GET(request: Request) {
       .from('tasks')
       .select('id, title, assigned_to, project_id, due_date, projects(name, archived_at)')
       .eq('status', 'pending')
-      .not('assigned_to', 'is', null)
       .is('due_reminder_sent_at', null)
       .in('due_date', [today, tomorrow])
       .order('due_date', { ascending: true })
@@ -82,18 +83,37 @@ export async function GET(request: Request) {
       return NextResponse.json({ error: error.message }, { status: 500 });
     }
 
-    const tasks = ((data ?? []) as unknown as DueTask[])
+    const rawTasks = ((data ?? []) as unknown as DueTask[])
       .map((t) => ({ ...t, project: Array.isArray(t.projects) ? t.projects[0] : t.projects }))
       .filter((t) => !t.project?.archived_at);
 
+    // Fetch per-assignee rows so shared tasks remind every incomplete assignee
+    const assigneesMap = await fetchTaskAssigneesMap(
+      admin,
+      rawTasks.map((t) => t.id)
+    );
+
+    const tasks = rawTasks
+      .map((t) => {
+        const records = assigneesMap?.get(t.id);
+        const pendingUserIds =
+          records && records.length > 0
+            ? records.filter((r) => !r.completed_at).map((r) => r.user_id)
+            : t.assigned_to
+              ? [t.assigned_to]
+              : [];
+        return { ...t, pendingUserIds };
+      })
+      .filter((t) => t.pendingUserIds.length > 0);
+
     // Skip deactivated accounts
-    const assigneeIds = [...new Set(tasks.map((t) => t.assigned_to))];
+    const allAssigneeIds = [...new Set(tasks.flatMap((t) => t.pendingUserIds))];
     const active = new Set<string>();
-    if (assigneeIds.length > 0) {
+    if (allAssigneeIds.length > 0) {
       const { data: profiles } = await admin
         .from('profiles')
         .select('id')
-        .in('id', assigneeIds)
+        .in('id', allAssigneeIds)
         .eq('is_active', true);
       for (const p of profiles ?? []) active.add(p.id as string);
     }
@@ -104,7 +124,8 @@ export async function GET(request: Request) {
 
     // Sequential on purpose: Resend allows ~2 emails/second (sendEmail retries on that limit)
     for (const task of tasks) {
-      if (!active.has(task.assigned_to)) {
+      const targetUserIds = task.pendingUserIds.filter((uid) => active.has(uid));
+      if (targetUserIds.length === 0) {
         skipped++;
         continue;
       }
@@ -130,15 +151,17 @@ export async function GET(request: Request) {
       const isToday = task.due_date === today;
       const projectName = task.project?.name ?? 'your project';
 
-      await createInAppNotification({
-        userId: task.assigned_to,
-        type: 'task_due_soon',
-        title: `${isToday ? 'Due today' : 'Due tomorrow'}: ${task.title}`,
-        message: `"${task.title}" in ${projectName} is due ${isToday ? 'today' : 'tomorrow'} (${prettyDate(task.due_date)}).`,
-        projectId: task.project_id,
-        taskId: task.id,
-      });
-      reminded++;
+      for (const userId of targetUserIds) {
+        await createInAppNotification({
+          userId,
+          type: 'task_due_soon',
+          title: `${isToday ? 'Due today' : 'Due tomorrow'}: ${task.title}`,
+          message: `"${task.title}" in ${projectName} is due ${isToday ? 'today' : 'tomorrow'} (${prettyDate(task.due_date)}).`,
+          projectId: task.project_id,
+          taskId: task.id,
+        });
+        reminded++;
+      }
     }
 
     return NextResponse.json({ reminded, skipped, deferred, today, tomorrow });

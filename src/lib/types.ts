@@ -71,11 +71,21 @@ export interface ProjectMember {
   added_at: string;
 }
 
+export interface TaskAssignee {
+  task_id: string;
+  user_id: string;
+  assigned_at: string;
+  completed_at: string | null;
+  completed_by: string | null;
+}
+
 export interface Task {
   id: string;
   project_id: string;
   parent_task_id: string | null;
   assigned_to: string | null;
+  /** All assignees on this task (1 for solo tasks, 2+ for shared tasks). Falls back to assigned_to when omitted. */
+  assignees?: TaskAssignee[];
   created_by?: string | null;
   title: string;
   description: string | null;

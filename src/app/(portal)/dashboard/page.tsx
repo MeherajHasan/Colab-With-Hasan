@@ -3,6 +3,9 @@ import { createAdminClient } from '@/lib/supabase/admin';
 import { redirect } from 'next/navigation';
 import { DashboardContent } from './DashboardContent';
 import { isSupabaseConfigured } from '@/lib/supabase/config';
+import { fetchTaskAssigneesMap } from '@/lib/task-assignees-server';
+import { hasUserCompleted, isUserAssigned } from '@/lib/task-assignees';
+import type { Task } from '@/lib/types';
 import {
   mockOwnerProfile,
   mockProjects,
@@ -144,7 +147,7 @@ export default async function DashboardPage() {
       .in('project_id', targetIds),
     admin
       .from('tasks')
-      .select('id, project_id, status, assigned_to')
+      .select('id, project_id, status, assigned_to, completed_at, completed_by, created_at')
       .in('project_id', targetIds)
       .is('parent_task_id', null),
     profile.is_owner
@@ -153,8 +156,18 @@ export default async function DashboardPage() {
   ]);
 
   const allMembers = allMembersRes.data || [];
-  const allTasks = allTasksRes.data || [];
+  const rawTasks = allTasksRes.data || [];
   const allProfiles = allProfilesRes.data || [];
+
+  // Load multi-assignee rows for accurate per-collaborator progress (Model B)
+  const assigneesMap = await fetchTaskAssigneesMap(
+    admin,
+    rawTasks.map((t) => t.id as string)
+  );
+  const allTasks = rawTasks.map((t) => ({
+    ...t,
+    assignees: assigneesMap ? assigneesMap.get(t.id as string) || [] : undefined,
+  })) as Pick<Task, 'id' | 'project_id' | 'status' | 'assigned_to' | 'assignees' | 'completed_at' | 'completed_by' | 'created_at'>[];
 
   // Build enriched project data
   const enrichedProjects = projects.map((project) => {
@@ -163,20 +176,18 @@ export default async function DashboardPage() {
       .map((m) => (m as any).profiles)
       .filter(Boolean);
 
-    const projectTasks = (allTasks || []).filter(
-      (t) => t.project_id === project.id
-    );
+    const projectTasks = allTasks.filter((t) => t.project_id === project.id);
 
     const taskCount = projectTasks.length;
     const completedTaskCount = projectTasks.filter(
       (t) => t.status === 'completed'
     ).length;
 
-    // For collaborator: their own progress
-    const myTasks = projectTasks.filter((t) => t.assigned_to === user.id);
+    // For collaborator: solo + shared tasks they are assigned to, counted done when THEY signed off
+    const myTasks = projectTasks.filter((t) => isUserAssigned(t, user.id));
     const myTaskCount = myTasks.length;
-    const myCompletedCount = myTasks.filter(
-      (t) => t.status === 'completed'
+    const myCompletedCount = myTasks.filter((t) =>
+      hasUserCompleted(t, user.id)
     ).length;
 
     return {
