@@ -53,7 +53,7 @@ export default async function LoginPage({
             <div className="inline-flex items-center gap-2 mb-2.5">
               <span aria-hidden="true" className="inline-block w-1.5 h-1.5 bg-signal" />
               <span className="font-display text-xs font-medium text-slate">
-                Medical AI &amp; Computer Vision Research Lab
+                From First Principles to Frontier AI
               </span>
             </div>
             <h1 className="font-display font-semibold text-ink tracking-tight leading-[1.12] text-[clamp(1.75rem,3vw,2.15rem)]">
