@@ -36,6 +36,8 @@
 skills/
 .agents/
 CLAUDE.md
+GEMINI.md
+TODO.md
 
 # debug
 npm-debug.log*
