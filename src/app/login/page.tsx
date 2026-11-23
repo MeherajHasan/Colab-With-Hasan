@@ -5,6 +5,7 @@ import { createClient } from '@/lib/supabase/server';
 import { isSupabaseConfigured } from '@/lib/supabase/config';
 import { LoginForm } from './LoginForm';
 import { SetupBanner, ThemeToggle } from '@/components/ui';
+import { BrandLogo } from '@/components/ui/BrandLogo';
 import { PageTransition } from '@/components/layout/PageTransition';
 
 export const metadata = {
@@ -39,19 +40,7 @@ export default async function LoginPage({
         {!configured && <SetupBanner />}
 
         <header className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <span className="font-display text-sm sm:text-base font-semibold tracking-tight text-ink inline-flex items-center gap-1.5">
-              <span>Meheraj Hasan</span>
-              <span
-                aria-hidden="true"
-                className="inline-block w-[6px] h-[6px] bg-signal translate-y-[1px]"
-              />
-            </span>
-            <span aria-hidden="true" className="hidden sm:inline-block h-3.5 w-px bg-hairline" />
-            <span className="hidden sm:inline-block font-display text-xs text-slate">
-              Collaborator Portal
-            </span>
-          </div>
+          <BrandLogo variant="horizontal" size={34} />
 
           <ThemeToggle />
         </header>
