@@ -1,12 +1,16 @@
 'use client';
 
 import { useForm, useFieldArray, Controller } from 'react-hook-form';
+import type { Control, FieldErrors, UseFormRegister } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, Loader2, Plus, Trash2, ChevronDown, ChevronRight, AlertTriangle, Info, Users, Check } from 'lucide-react';
 import { RichTextarea, CollaboratorBadge, FloatingInput } from '@/components/ui';
+import { LumiAvatar } from '@/components/ai/LumiAvatar';
+import { AgentTaskPlanner } from '@/components/ai/AgentTaskPlanner';
 import { createTaskBatch } from '@/app/actions/tasks';
 import { todayInDhaka, dateInputClass } from './DueDateBadge';
 import type { Profile } from '@/lib/types';
@@ -42,6 +46,7 @@ interface DynamicTaskBuilderProps {
   currentUser: Profile;
   onClose: () => void;
   defaultAssigneeId?: string;
+  aiEnabled?: boolean;
 }
 
 export function DynamicTaskBuilder({
@@ -50,9 +55,12 @@ export function DynamicTaskBuilder({
   currentUser,
   onClose,
   defaultAssigneeId,
+  aiEnabled = true,
 }: DynamicTaskBuilderProps) {
   const [error, setError] = useState<string | null>(null);
   const [expandedSubtasks, setExpandedSubtasks] = useState<Record<number, boolean>>({});
+  const [mode, setMode] = useState<'manual' | 'lumi'>('manual');
+  const router = useRouter();
 
   const isOwner = currentUser.is_owner;
   const initialAssignees = isOwner
@@ -143,32 +151,88 @@ export function DynamicTaskBuilder({
           transition={{ duration: 0.16 }}
         >
           {/* Header */}
-          <div className="flex items-center justify-between p-6 pb-4 border-b border-hairline">
-            <div>
-              <h2 className="font-display text-lg font-semibold text-ink">
-                {isOwner ? 'Task batch builder' : 'Add tasks for yourself'}
-              </h2>
-              <p className="font-serif text-sm text-slate mt-0.5">
-                {isOwner
-                  ? 'Add tasks dynamically — configure sequencing, subtasks, due dates, and assignee.'
-                  : 'Open tasks assigned to yourself — add descriptions, subtasks, or set sequencing.'}
-              </p>
+          <div className="p-6 pb-4 border-b border-hairline space-y-3.5">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="font-display text-lg font-semibold text-ink">
+                  {isOwner
+                    ? mode === 'lumi'
+                      ? 'Plan tasks with Lumi'
+                      : 'Task batch builder'
+                    : 'Add tasks for yourself'}
+                </h2>
+                <p className="font-serif text-sm text-slate mt-0.5">
+                  {isOwner
+                    ? mode === 'lumi'
+                      ? 'Describe your research milestone — review and edit Lumi’s proposed plan before creating tasks.'
+                      : 'Add tasks dynamically — configure sequencing, subtasks, due dates, and assignee.'
+                    : 'Open tasks assigned to yourself — add descriptions, subtasks, or set sequencing.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn btn-icon btn-ghost"
+                onClick={onClose}
+                aria-label="Close"
+              >
+                <X size={16} />
+              </button>
             </div>
-            <button
-              type="button"
-              className="btn btn-icon btn-ghost"
-              onClick={onClose}
-              aria-label="Close"
-            >
-              <X size={16} />
-            </button>
+
+            {isOwner && (
+              <div
+                role="tablist"
+                aria-label="Task creation mode"
+                className="inline-flex items-center gap-1 rounded-[2px] border border-hairline bg-paper p-1"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={mode === 'manual'}
+                  onClick={() => setMode('manual')}
+                  className={`inline-flex items-center gap-1.5 rounded-[2px] px-3 py-1.5 font-display text-xs font-medium transition-colors cursor-pointer ${
+                    mode === 'manual'
+                      ? 'bg-signal-solid text-white'
+                      : 'text-slate hover:text-ink'
+                  }`}
+                >
+                  <span>Manual</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={mode === 'lumi'}
+                  onClick={() => setMode('lumi')}
+                  className={`inline-flex items-center gap-1.5 rounded-[2px] px-3 py-1.5 font-display text-xs font-medium transition-colors cursor-pointer ${
+                    mode === 'lumi'
+                      ? 'bg-signal-solid text-white'
+                      : 'text-slate hover:text-ink'
+                  }`}
+                >
+                  <LumiAvatar size="xs" />
+                  <span>Plan with Lumi</span>
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Scrollable body */}
-          <form
-            onSubmit={handleSubmit(onSubmit)}
-            className="flex flex-col flex-1 overflow-hidden"
-          >
+          {isOwner && mode === 'lumi' ? (
+            <AgentTaskPlanner
+              projectId={projectId}
+              members={assignableMembers}
+              aiEnabled={aiEnabled}
+              onClose={onClose}
+              onCreated={() => {
+                router.refresh();
+                onClose();
+              }}
+            />
+          ) : (
+            <form
+              onSubmit={handleSubmit(onSubmit)}
+              className="flex flex-col flex-1 overflow-hidden"
+            >
             <div className="flex-1 overflow-y-auto p-6 space-y-4">
               {error && (
                 <div className="rounded-[var(--radius)] bg-danger/10 border border-danger/20 px-4 py-3 text-sm text-danger">
@@ -364,6 +428,7 @@ export function DynamicTaskBuilder({
               </button>
             </div>
           </form>
+          )}
         </motion.div>
       </div>
     </AnimatePresence>
@@ -383,9 +448,9 @@ function TaskBuilderRow({
   onToggleExpand,
 }: {
   index: number;
-  register: any;
-  control: any;
-  errors: any;
+  register: UseFormRegister<BatchValues>;
+  control: Control<BatchValues>;
+  errors: FieldErrors<BatchValues>;
   onRemove: () => void;
   canRemove: boolean;
   expanded: boolean;

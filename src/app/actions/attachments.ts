@@ -9,6 +9,7 @@ import { check, idSchema } from '@/lib/validation';
 import { logActivity, quoteTitle } from '@/lib/activity';
 import { createInAppNotification } from '@/lib/notify';
 import { getTaskAssigneeIds } from '@/lib/task-assignees-server';
+import { indexAttachmentById, deleteSourceChunks } from '@/lib/ai/rag';
 import type { TaskAttachment } from '@/lib/types';
 
 // File attachments on tasks (table public.task_attachments, private bucket "task-attachments").
@@ -304,6 +305,13 @@ export async function saveAttachment(input: {
     } catch (notifErr) {
       console.error('saveAttachment notification error:', notifErr);
     }
+
+    // Incremental RAG indexing for extractable attachments (PDF/DOCX/TXT/MD/CSV/TEX)
+    try {
+      await indexAttachmentById(createAdminClient(), row.id as string);
+    } catch (ragErr) {
+      console.error('saveAttachment RAG indexing error:', ragErr);
+    }
   });
 
   return {
@@ -415,14 +423,25 @@ export async function deleteAttachment(attachmentId: string): Promise<{ error: s
   if (error) return { error: 'Could not delete the attachment.' };
 
   after(async () => {
-    const task = await getTask(createAdminClient(), att.task_id);
-    await logActivity({
-      projectId: att.project_id,
-      actorId: userId,
-      action: 'attachment_removed',
-      taskId: att.task_id,
-      summary: `removed ${quoteTitle(att.file_name)} from ${quoteTitle(task?.title)}`,
-    });
+    try {
+      const task = await getTask(createAdminClient(), att.task_id);
+      await logActivity({
+        projectId: att.project_id,
+        actorId: userId,
+        action: 'attachment_removed',
+        taskId: att.task_id,
+        summary: `removed ${quoteTitle(att.file_name)} from ${quoteTitle(task?.title)}`,
+      });
+    } catch (logErr) {
+      console.error('deleteAttachment activity log error:', logErr);
+    }
+
+    // Immediately remove deleted file chunks from Lumi's knowledge index
+    try {
+      await deleteSourceChunks(createAdminClient(), 'attachment', attachmentId);
+    } catch (ragErr) {
+      console.error('deleteAttachment RAG cleanup error:', ragErr);
+    }
   });
 
   return { success: true };

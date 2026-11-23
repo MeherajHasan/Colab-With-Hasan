@@ -21,7 +21,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <div className="relative z-10 min-h-[100svh] flex flex-col">
           <div className="flex-1 flex flex-col">{children}</div>
           <footer className="mt-auto border-t border-hairline/80 bg-paper/70 backdrop-blur-sm">
-            <div className="mx-auto max-w-7xl px-4 sm:px-6 xl:px-10 py-4 flex flex-col sm:flex-row items-center justify-between gap-2 font-display text-xs text-slate">
+            <div className="mx-auto max-w-7xl px-4 sm:px-6 xl:px-10 pt-4 pb-20 sm:py-5 sm:pr-48 lg:pr-52 2xl:pr-10 flex flex-col sm:flex-row items-center justify-between gap-2 font-display text-xs text-slate">
               <span>© 2026 Meheraj Hasan · Dhaka, Bangladesh</span>
               <span className="inline-flex items-center gap-2 text-[11px] text-slate/85">
                 <span aria-hidden="true" className="w-1.5 h-1.5 bg-signal inline-block" />

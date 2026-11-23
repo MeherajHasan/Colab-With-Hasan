@@ -1,0 +1,1460 @@
+import 'server-only';
+import type { createAdminClient } from '@/lib/supabase/admin';
+import {
+  fetchTaskAssigneesMap,
+  getTaskAssigneeRecords,
+} from '@/lib/task-assignees-server';
+import { idSchema } from '@/lib/validation';
+import type { AiCitation, TaskAssignee } from '@/lib/types';
+import {
+  generateEmbedding,
+  generateEmbeddingDetailed,
+  wrapUntrustedData,
+} from './providers';
+import { isMissingAiTable } from './quota';
+import { extractTextFromBuffer, isExtractableFile } from './extract';
+
+type Admin = ReturnType<typeof createAdminClient>;
+
+export type AiSourceType = 'task' | 'comment' | 'attachment';
+
+export interface RetrievedChunk {
+  id: string;
+  project_id?: string | null;
+  source_type: AiSourceType;
+  source_id: string;
+  task_id: string | null;
+  source_label: string;
+  chunk_index: number;
+  content: string;
+  score: number;
+}
+
+export interface ReindexResult {
+  tasksIndexed: number;
+  commentsIndexed: number;
+  attachmentsIndexed: number;
+  totalChunks: number;
+  migrationMissing?: boolean;
+}
+
+export interface RetrieveContextResult {
+  chunks: RetrievedChunk[];
+  citations: AiCitation[];
+  totalIndexedCount: number;
+}
+
+interface EmbeddingCircuitState {
+  skipEmbeddings: boolean;
+}
+
+const ATTACHMENT_BUCKET = 'task-attachments';
+const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024; // 10 MB pre-download guard
+const MAX_CHUNKS_PER_SOURCE = 30;
+const REINDEX_CONCURRENCY = 3;
+
+/**
+ * Splits text into paragraph/sentence-aware chunks with overlap.
+ * Caps output at 30 chunks per source so a single large file cannot exhaust free embeddings.
+ */
+export function chunkText(text: string, maxChars = 900, overlap = 150): string[] {
+  const cleaned = text.replace(/\r\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  if (!cleaned) return [];
+  if (cleaned.length <= maxChars) return [cleaned];
+
+  const safeMax = Math.max(200, maxChars);
+  const safeOverlap = Math.min(Math.max(0, overlap), Math.floor(safeMax / 2));
+  const chunks: string[] = [];
+
+  let cursor = 0;
+  while (cursor < cleaned.length && chunks.length < MAX_CHUNKS_PER_SOURCE) {
+    const hardEnd = Math.min(cursor + safeMax, cleaned.length);
+    let end = hardEnd;
+
+    if (hardEnd < cleaned.length) {
+      const windowSlice = cleaned.slice(cursor, hardEnd);
+      const minBreak = Math.floor(safeMax * 0.55);
+
+      const breakCandidates = [
+        windowSlice.lastIndexOf('\n\n'),
+        windowSlice.lastIndexOf('\n'),
+        windowSlice.lastIndexOf('. '),
+        windowSlice.lastIndexOf('? '),
+        windowSlice.lastIndexOf('! '),
+        windowSlice.lastIndexOf(' '),
+      ];
+
+      for (const idx of breakCandidates) {
+        if (idx >= minBreak) {
+          const extra =
+            windowSlice[idx] === '.' || windowSlice[idx] === '?' || windowSlice[idx] === '!'
+              ? 1
+              : 0;
+          end = cursor + idx + extra;
+          break;
+        }
+      }
+    }
+
+    const piece = cleaned.slice(cursor, end).trim();
+    if (piece.length > 0) {
+      chunks.push(piece);
+    }
+
+    if (end >= cleaned.length) break;
+
+    const nextCursor = Math.max(end - safeOverlap, cursor + 1);
+    cursor = nextCursor;
+  }
+
+  return chunks;
+}
+
+/** Formats a numeric vector as a pgvector literal `[v1,v2,...]`. */
+export function formatVectorLiteral(vec: number[]): string {
+  return `[${vec.join(',')}]`;
+}
+
+async function isProjectAiEnabled(admin: Admin, projectId: string): Promise<boolean> {
+  const { data, error } = await admin
+    .from('projects')
+    .select('id, ai_enabled')
+    .eq('id', projectId)
+    .maybeSingle();
+
+  if (error) {
+    if (isMissingAiTable(error)) return true;
+    return false;
+  }
+
+  if (!data) return false;
+  return data.ai_enabled !== false;
+}
+
+async function upsertSourceChunks(
+  admin: Admin,
+  params: {
+    projectId: string;
+    sourceType: AiSourceType;
+    sourceId: string;
+    taskId: string | null;
+    sourceLabel: string;
+    text: string;
+    circuitState?: EmbeddingCircuitState;
+  }
+): Promise<{ chunksWritten: number; migrationMissing: boolean }> {
+  const chunks = chunkText(params.text);
+
+  if (chunks.length === 0) {
+    await deleteSourceChunks(admin, params.sourceType, params.sourceId);
+    return { chunksWritten: 0, migrationMissing: false };
+  }
+
+  const now = new Date().toISOString();
+  const rows: Array<{
+    project_id: string;
+    source_type: AiSourceType;
+    source_id: string;
+    task_id: string | null;
+    source_label: string;
+    chunk_index: number;
+    content: string;
+    embedding: string | null;
+    updated_at: string;
+  }> = [];
+
+  // Embed sequentially within a single source; trip circuit breaker on HTTP 429
+  for (let i = 0; i < chunks.length; i++) {
+    const content = chunks[i];
+    let vec: number[] | null = null;
+
+    if (!params.circuitState?.skipEmbeddings) {
+      const detailed = await generateEmbeddingDetailed(
+        `${params.sourceLabel}\n${content}`,
+        'RETRIEVAL_DOCUMENT'
+      );
+      vec = detailed.embedding;
+      if (detailed.rateLimited && params.circuitState) {
+        params.circuitState.skipEmbeddings = true;
+      }
+    }
+
+    rows.push({
+      project_id: params.projectId,
+      source_type: params.sourceType,
+      source_id: params.sourceId,
+      task_id: params.taskId,
+      source_label: params.sourceLabel.slice(0, 200),
+      chunk_index: i,
+      content,
+      embedding: vec ? formatVectorLiteral(vec) : null,
+      updated_at: now,
+    });
+  }
+
+  const { error: upsertError } = await admin
+    .from('ai_document_chunks')
+    .upsert(rows, { onConflict: 'source_type,source_id,chunk_index' });
+
+  if (upsertError) {
+    if (isMissingAiTable(upsertError)) {
+      return { chunksWritten: 0, migrationMissing: true };
+    }
+    console.error('upsertSourceChunks error:', upsertError);
+    return { chunksWritten: 0, migrationMissing: false };
+  }
+
+  // Delete any stale trailing chunks when content shrinks
+  await admin
+    .from('ai_document_chunks')
+    .delete()
+    .eq('source_type', params.sourceType)
+    .eq('source_id', params.sourceId)
+    .gte('chunk_index', chunks.length);
+
+  return { chunksWritten: chunks.length, migrationMissing: false };
+}
+
+/** Deletes all indexed chunks for a specific task, comment, or attachment. */
+export async function deleteSourceChunks(
+  admin: Admin,
+  sourceType: AiSourceType,
+  sourceId: string
+): Promise<void> {
+  const { error } = await admin
+    .from('ai_document_chunks')
+    .delete()
+    .eq('source_type', sourceType)
+    .eq('source_id', sourceId);
+
+  if (error && !isMissingAiTable(error)) {
+    console.error('deleteSourceChunks error:', error);
+  }
+}
+
+/** Batch-deletes indexed chunks for multiple source IDs (e.g. cascaded comment replies). */
+export async function deleteMultipleSourceChunks(
+  admin: Admin,
+  sourceType: AiSourceType,
+  sourceIds: string[]
+): Promise<void> {
+  if (sourceIds.length === 0) return;
+
+  const { error } = await admin
+    .from('ai_document_chunks')
+    .delete()
+    .eq('source_type', sourceType)
+    .in('source_id', sourceIds);
+
+  if (error && !isMissingAiTable(error)) {
+    console.error('deleteMultipleSourceChunks error:', error);
+  }
+}
+
+async function indexTaskByIdInternal(
+  admin: Admin,
+  taskId: string,
+  circuitState?: EmbeddingCircuitState
+): Promise<{ chunksWritten: number; migrationMissing?: boolean }> {
+  const { data: task, error } = await admin
+    .from('tasks')
+    .select(
+      'id, project_id, parent_task_id, assigned_to, title, description, is_sequential, status, due_date, created_at, completed_at, completed_by'
+    )
+    .eq('id', taskId)
+    .maybeSingle();
+
+  if (error || !task) {
+    if (error) {
+      console.error('[Lumi AI] indexTaskByIdInternal query error:', error);
+    }
+    return { chunksWritten: 0 };
+  }
+
+  const projectId = task.project_id as string;
+  if (!(await isProjectAiEnabled(admin, projectId))) {
+    return { chunksWritten: 0 };
+  }
+
+  const assigneeRecords = await getTaskAssigneeRecords(admin, {
+    id: task.id as string,
+    assigned_to: (task.assigned_to as string | null) ?? null,
+    status: (task.status as string | null) ?? null,
+    completed_at: (task.completed_at as string | null) ?? null,
+    completed_by: (task.completed_by as string | null) ?? null,
+    created_at: (task.created_at as string | null) ?? null,
+  });
+
+  const assigneeIds = assigneeRecords.map((r) => r.user_id);
+  const nameById = new Map<string, string>();
+  if (assigneeIds.length > 0) {
+    const { data: profiles } = await admin
+      .from('profiles')
+      .select('id, display_name')
+      .in('id', assigneeIds);
+    for (const p of profiles ?? []) {
+      nameById.set(p.id as string, (p.display_name as string) || 'Collaborator');
+    }
+  }
+
+  let parentTitle: string | null = null;
+  if (task.parent_task_id) {
+    const { data: parent } = await admin
+      .from('tasks')
+      .select('title')
+      .eq('id', task.parent_task_id as string)
+      .maybeSingle();
+    parentTitle = (parent?.title as string | undefined) ?? null;
+  }
+
+  const title = (task.title as string) || 'Untitled task';
+  const assigneeLine =
+    assigneeRecords.length === 0
+      ? 'Unassigned'
+      : assigneeRecords.length === 1
+        ? nameById.get(assigneeRecords[0].user_id) || 'Collaborator'
+        : assigneeRecords
+            .map((r) => {
+              const name = nameById.get(r.user_id) || 'Collaborator';
+              return `${name} (${r.completed_at ? 'signed off' : 'pending'})`;
+            })
+            .join(', ');
+
+  const lines: string[] = [
+    `Task Title: ${title}`,
+    ...(parentTitle ? [`Parent Task: ${parentTitle}`] : []),
+    `Status: ${task.status as string}`,
+    `Mode: ${task.is_sequential ? 'Sequential (ordered step)' : 'Independent'}`,
+    `Due Date: ${(task.due_date as string | null) || 'None'}`,
+    `Assignees: ${assigneeLine}`,
+  ];
+
+  const description = (task.description as string | null)?.trim();
+  if (description) {
+    lines.push('', 'Description:', description);
+  }
+
+  return upsertSourceChunks(admin, {
+    projectId,
+    sourceType: 'task',
+    sourceId: task.id as string,
+    taskId: task.id as string,
+    sourceLabel: `Task: ${title}`,
+    text: lines.join('\n'),
+    circuitState,
+  });
+}
+
+/** Indexes a single task (metadata, assignees, description) into `ai_document_chunks`. */
+export async function indexTaskById(
+  admin: Admin,
+  taskId: string
+): Promise<{ chunksWritten: number; migrationMissing?: boolean }> {
+  return indexTaskByIdInternal(admin, taskId);
+}
+
+async function indexCommentByIdInternal(
+  admin: Admin,
+  commentId: string,
+  circuitState?: EmbeddingCircuitState
+): Promise<{ chunksWritten: number; migrationMissing?: boolean }> {
+  let commentRow: Record<string, unknown> | null = null;
+
+  const { data: withAiFlag, error } = await admin
+    .from('comments')
+    .select('id, task_id, user_id, body, is_ai, created_at')
+    .eq('id', commentId)
+    .maybeSingle();
+
+  if (error && isMissingAiTable(error)) {
+    const { data: legacy } = await admin
+      .from('comments')
+      .select('id, task_id, user_id, body, created_at')
+      .eq('id', commentId)
+      .maybeSingle();
+    commentRow = legacy as Record<string, unknown> | null;
+  } else if (!error) {
+    commentRow = withAiFlag as Record<string, unknown> | null;
+  }
+
+  if (!commentRow || commentRow.is_ai === true) {
+    return { chunksWritten: 0 };
+  }
+
+  const body = ((commentRow.body as string | null) ?? '').trim();
+  if (!body) return { chunksWritten: 0 };
+
+  const taskId = commentRow.task_id as string;
+  const { data: task } = await admin
+    .from('tasks')
+    .select('id, project_id, title')
+    .eq('id', taskId)
+    .maybeSingle();
+
+  if (!task) return { chunksWritten: 0 };
+
+  const projectId = task.project_id as string;
+  if (!(await isProjectAiEnabled(admin, projectId))) {
+    return { chunksWritten: 0 };
+  }
+
+  const { data: author } = await admin
+    .from('profiles')
+    .select('display_name')
+    .eq('id', commentRow.user_id as string)
+    .maybeSingle();
+
+  const authorName = (author?.display_name as string | undefined) || 'Collaborator';
+  const taskTitle = (task.title as string) || 'Task';
+  const dateStr = ((commentRow.created_at as string | undefined) ?? '').slice(0, 10);
+
+  const text = [
+    `Task: ${taskTitle}`,
+    `Comment Author: ${authorName}`,
+    ...(dateStr ? [`Date: ${dateStr}`] : []),
+    '',
+    body,
+  ].join('\n');
+
+  return upsertSourceChunks(admin, {
+    projectId,
+    sourceType: 'comment',
+    sourceId: commentRow.id as string,
+    taskId,
+    sourceLabel: `Comment on "${taskTitle}" by ${authorName}`,
+    text,
+    circuitState,
+  });
+}
+
+/** Indexes a single non-AI comment into `ai_document_chunks`. */
+export async function indexCommentById(
+  admin: Admin,
+  commentId: string
+): Promise<{ chunksWritten: number; migrationMissing?: boolean }> {
+  return indexCommentByIdInternal(admin, commentId);
+}
+
+async function indexAttachmentByIdInternal(
+  admin: Admin,
+  attachmentId: string,
+  circuitState?: EmbeddingCircuitState
+): Promise<{ chunksWritten: number; migrationMissing?: boolean }> {
+  const { data: attachment, error } = await admin
+    .from('task_attachments')
+    .select('id, task_id, project_id, file_name, storage_path, size_bytes, mime_type')
+    .eq('id', attachmentId)
+    .maybeSingle();
+
+  if (error || !attachment) {
+    return { chunksWritten: 0 };
+  }
+
+  // Pre-download size guard so oversized files never get pulled into serverless memory
+  if (typeof attachment.size_bytes === 'number' && attachment.size_bytes > MAX_ATTACHMENT_BYTES) {
+    return { chunksWritten: 0 };
+  }
+
+  const projectId = attachment.project_id as string;
+  const fileName = (attachment.file_name as string) || 'attachment';
+  const mimeType = (attachment.mime_type as string | null) ?? null;
+
+  if (!(await isProjectAiEnabled(admin, projectId))) {
+    return { chunksWritten: 0 };
+  }
+
+  if (!isExtractableFile(fileName, mimeType)) {
+    return { chunksWritten: 0 };
+  }
+
+  const { data: blob, error: downloadError } = await admin.storage
+    .from(ATTACHMENT_BUCKET)
+    .download(attachment.storage_path as string);
+
+  if (downloadError || !blob) {
+    return { chunksWritten: 0 };
+  }
+
+  // Re-verify actual downloaded blob size before buffering into memory
+  if (blob.size > MAX_ATTACHMENT_BYTES) {
+    return { chunksWritten: 0 };
+  }
+
+  const buffer = Buffer.from(await blob.arrayBuffer());
+  const extracted = await extractTextFromBuffer(buffer, fileName, mimeType);
+  if (!extracted) {
+    await deleteSourceChunks(admin, 'attachment', attachment.id as string);
+    return { chunksWritten: 0 };
+  }
+
+  const { data: task } = await admin
+    .from('tasks')
+    .select('title')
+    .eq('id', attachment.task_id as string)
+    .maybeSingle();
+
+  const taskTitle = (task?.title as string | undefined) || 'Task';
+  const fullText = `File: ${fileName}\nAttached to Task: ${taskTitle}\n\n${extracted}`;
+
+  return upsertSourceChunks(admin, {
+    projectId,
+    sourceType: 'attachment',
+    sourceId: attachment.id as string,
+    taskId: attachment.task_id as string,
+    sourceLabel: `Attachment: ${fileName}`,
+    text: fullText,
+    circuitState,
+  });
+}
+
+/** Downloads an extractable attachment from Supabase Storage and indexes its text chunks. */
+export async function indexAttachmentById(
+  admin: Admin,
+  attachmentId: string
+): Promise<{ chunksWritten: number; migrationMissing?: boolean }> {
+  return indexAttachmentByIdInternal(admin, attachmentId);
+}
+
+async function runWithConcurrency<T>(
+  items: T[],
+  concurrency: number,
+  worker: (item: T) => Promise<void>
+): Promise<void> {
+  if (items.length === 0) return;
+  let index = 0;
+  const workerCount = Math.min(concurrency, items.length);
+
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (index < items.length) {
+        const current = items[index++];
+        await worker(current);
+      }
+    })
+  );
+}
+
+async function pruneOrphanedProjectChunks(
+  admin: Admin,
+  projectId: string,
+  liveTaskIds: Set<string>,
+  liveCommentIds: Set<string>,
+  liveAttachmentIds: Set<string>
+): Promise<void> {
+  const { data: existingRows, error } = await admin
+    .from('ai_document_chunks')
+    .select('id, source_type, source_id')
+    .eq('project_id', projectId);
+
+  if (error || !existingRows || existingRows.length === 0) {
+    return;
+  }
+
+  const orphanIds: string[] = [];
+  for (const row of existingRows) {
+    const sourceType = row.source_type as AiSourceType;
+    const sourceId = row.source_id as string;
+    const isLive =
+      (sourceType === 'task' && liveTaskIds.has(sourceId)) ||
+      (sourceType === 'comment' && liveCommentIds.has(sourceId)) ||
+      (sourceType === 'attachment' && liveAttachmentIds.has(sourceId));
+
+    if (!isLive) {
+      orphanIds.push(row.id as string);
+    }
+  }
+
+  // Delete orphans in batches of 200 to stay safely within query parameter limits
+  for (let i = 0; i < orphanIds.length; i += 200) {
+    const batch = orphanIds.slice(i, i + 200);
+    await admin.from('ai_document_chunks').delete().in('id', batch);
+  }
+}
+
+/**
+ * Reindexes all tasks, non-AI comments, and extractable attachments in a project.
+ * Concurrency is bounded to 3, includes a 429 embedding circuit breaker, and prunes
+ * any orphaned chunks whose underlying source was deleted.
+ */
+export async function reindexProjectKnowledge(
+  admin: Admin,
+  projectId: string
+): Promise<ReindexResult> {
+  if (!(await isProjectAiEnabled(admin, projectId))) {
+    return { tasksIndexed: 0, commentsIndexed: 0, attachmentsIndexed: 0, totalChunks: 0 };
+  }
+
+  // Probe table existence via GET (not HEAD) so PostgREST returns full JSON error code if unmigrated
+  const { error: probeError } = await admin
+    .from('ai_document_chunks')
+    .select('id')
+    .eq('project_id', projectId)
+    .limit(1);
+
+  if (probeError && isMissingAiTable(probeError)) {
+    return {
+      tasksIndexed: 0,
+      commentsIndexed: 0,
+      attachmentsIndexed: 0,
+      totalChunks: 0,
+      migrationMissing: true,
+    };
+  }
+
+  const { data: tasks, error: tasksErr } = await admin
+    .from('tasks')
+    .select('id')
+    .eq('project_id', projectId)
+    .order('created_at', { ascending: true });
+
+  const taskIds = (tasks ?? []).map((t) => t.id as string);
+
+  // Fetch non-AI comments for all project tasks
+  let commentIds: string[] = [];
+  let commentsQueryFailed = false;
+  if (taskIds.length > 0) {
+    const { data: commentsWithFlag, error: commentErr } = await admin
+      .from('comments')
+      .select('id, is_ai')
+      .in('task_id', taskIds)
+      .order('created_at', { ascending: true });
+
+    if (commentErr && isMissingAiTable(commentErr)) {
+      const { data: legacyComments, error: legacyErr } = await admin
+        .from('comments')
+        .select('id')
+        .in('task_id', taskIds)
+        .order('created_at', { ascending: true });
+      if (legacyErr) commentsQueryFailed = true;
+      commentIds = (legacyComments ?? []).map((c) => c.id as string);
+    } else if (commentErr) {
+      commentsQueryFailed = true;
+    } else {
+      commentIds = (commentsWithFlag ?? [])
+        .filter((c) => c.is_ai !== true)
+        .map((c) => c.id as string);
+    }
+  }
+
+  const { data: attachments, error: attachmentsErr } = await admin
+    .from('task_attachments')
+    .select('id, file_name, mime_type')
+    .eq('project_id', projectId)
+    .order('created_at', { ascending: true });
+
+  const attachmentIds = (attachments ?? [])
+    .filter((a) => isExtractableFile((a.file_name as string) || '', (a.mime_type as string | null) ?? null))
+    .map((a) => a.id as string);
+
+  const circuitState: EmbeddingCircuitState = { skipEmbeddings: false };
+
+  let tasksIndexed = 0;
+  let commentsIndexed = 0;
+  let attachmentsIndexed = 0;
+  let totalChunks = 0;
+  let sawMigrationMissing = false;
+
+  await runWithConcurrency(taskIds, REINDEX_CONCURRENCY, async (tid) => {
+    const res = await indexTaskByIdInternal(admin, tid, circuitState);
+    if (res.migrationMissing) sawMigrationMissing = true;
+    if (res.chunksWritten > 0) {
+      tasksIndexed++;
+      totalChunks += res.chunksWritten;
+    }
+  });
+
+  await runWithConcurrency(commentIds, REINDEX_CONCURRENCY, async (cid) => {
+    const res = await indexCommentByIdInternal(admin, cid, circuitState);
+    if (res.migrationMissing) sawMigrationMissing = true;
+    if (res.chunksWritten > 0) {
+      commentsIndexed++;
+      totalChunks += res.chunksWritten;
+    }
+  });
+
+  await runWithConcurrency(attachmentIds, REINDEX_CONCURRENCY, async (aid) => {
+    const res = await indexAttachmentByIdInternal(admin, aid, circuitState);
+    if (res.migrationMissing) sawMigrationMissing = true;
+    if (res.chunksWritten > 0) {
+      attachmentsIndexed++;
+      totalChunks += res.chunksWritten;
+    }
+  });
+
+  if (sawMigrationMissing && totalChunks === 0) {
+    return {
+      tasksIndexed: 0,
+      commentsIndexed: 0,
+      attachmentsIndexed: 0,
+      totalChunks: 0,
+      migrationMissing: true,
+    };
+  }
+
+  if (!tasksErr && !commentsQueryFailed && !attachmentsErr) {
+    await pruneOrphanedProjectChunks(
+      admin,
+      projectId,
+      new Set(taskIds),
+      new Set(commentIds),
+      new Set(attachmentIds)
+    );
+  }
+
+  return {
+    tasksIndexed,
+    commentsIndexed,
+    attachmentsIndexed,
+    totalChunks,
+  };
+}
+
+/** Returns the number of indexed RAG chunks for a project (0 pre-migration or on error). */
+export async function getProjectChunkCount(admin: Admin, projectId: string): Promise<number> {
+  const { count, error } = await admin
+    .from('ai_document_chunks')
+    .select('id', { count: 'exact', head: true })
+    .eq('project_id', projectId);
+
+  if (error) {
+    if (!isMissingAiTable(error)) {
+      console.error('getProjectChunkCount error:', error);
+    }
+    return 0;
+  }
+
+  return count ?? 0;
+}
+
+function buildExcerpt(content: string, maxLen = 220): string {
+  const oneLine = content.replace(/\s+/g, ' ').trim();
+  if (oneLine.length <= maxLen) return oneLine;
+  return `${oneLine.slice(0, maxLen - 1).trimEnd()}…`;
+}
+
+function toCitations(chunks: RetrievedChunk[]): AiCitation[] {
+  return chunks.map((c) => ({
+    source_type: c.source_type,
+    source_id: c.source_id,
+    task_id: c.task_id,
+    label: c.source_label,
+    excerpt: buildExcerpt(c.content),
+  }));
+}
+
+function keywordOverlapScore(queryTokens: string[], haystack: string): number {
+  if (queryTokens.length === 0) return 0;
+  const lower = haystack.toLowerCase();
+  let hits = 0;
+  for (const token of queryTokens) {
+    if (lower.includes(token)) hits++;
+  }
+  return hits / queryTokens.length;
+}
+
+/**
+ * Fallback retrieval directly from `tasks` + recent `comments` when the pgvector/FTS
+ * migration hasn't been run yet OR when hybrid RPC returns 0 rows.
+ */
+async function fallbackRetrieveLiveContext(
+  admin: Admin,
+  opts: { projectId: string; query: string; taskId?: string | null; matchCount: number }
+): Promise<RetrievedChunk[]> {
+  const queryTokens = opts.query
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length >= 3)
+    .slice(0, 12);
+
+  const safeTaskId =
+    opts.taskId && idSchema.safeParse(opts.taskId).success ? opts.taskId : null;
+
+  let tasksQuery = admin
+    .from('tasks')
+    .select('id, title, description, status, due_date, is_sequential, updated_at')
+    .eq('project_id', opts.projectId)
+    .order('updated_at', { ascending: false })
+    .limit(40);
+
+  if (safeTaskId) {
+    tasksQuery = tasksQuery.or(`id.eq.${safeTaskId},parent_task_id.eq.${safeTaskId}`);
+  }
+
+  const { data: tasks } = await tasksQuery;
+  const taskRows = tasks ?? [];
+  const taskMap = new Map(taskRows.map((t) => [t.id as string, (t.title as string) || 'Task']));
+  const taskIds = taskRows.map((t) => t.id as string);
+
+  const candidates: RetrievedChunk[] = [];
+
+  for (const t of taskRows) {
+    const title = (t.title as string) || 'Untitled task';
+    const content = [
+      `Task Title: ${title}`,
+      `Status: ${t.status as string}`,
+      `Mode: ${t.is_sequential ? 'Sequential' : 'Independent'}`,
+      `Due Date: ${(t.due_date as string | null) || 'None'}`,
+      ...(t.description ? ['', `Description: ${(t.description as string).trim()}`] : []),
+    ].join('\n');
+
+    candidates.push({
+      id: `live-task-${t.id as string}`,
+      source_type: 'task',
+      source_id: t.id as string,
+      task_id: t.id as string,
+      source_label: `Task: ${title}`,
+      chunk_index: 0,
+      content: content.slice(0, 1000),
+      score: 0.1 + keywordOverlapScore(queryTokens, content),
+    });
+  }
+
+  if (taskIds.length > 0) {
+    let commentRows: Array<Record<string, unknown>> = [];
+    const { data: commentsWithFlag, error: commentErr } = await admin
+      .from('comments')
+      .select('id, task_id, user_id, body, is_ai, created_at')
+      .in('task_id', taskIds)
+      .order('created_at', { ascending: false })
+      .limit(30);
+
+    if (commentErr && isMissingAiTable(commentErr)) {
+      const { data: legacyComments } = await admin
+        .from('comments')
+        .select('id, task_id, user_id, body, created_at')
+        .in('task_id', taskIds)
+        .order('created_at', { ascending: false })
+        .limit(30);
+      commentRows = (legacyComments ?? []) as Array<Record<string, unknown>>;
+    } else {
+      commentRows = ((commentsWithFlag ?? []) as Array<Record<string, unknown>>).filter(
+        (c) => c.is_ai !== true
+      );
+    }
+
+    const authorIds = [...new Set(commentRows.map((c) => c.user_id as string).filter(Boolean))];
+    const authorById = new Map<string, string>();
+    if (authorIds.length > 0) {
+      const { data: authors } = await admin
+        .from('profiles')
+        .select('id, display_name')
+        .in('id', authorIds);
+      for (const a of authors ?? []) {
+        authorById.set(a.id as string, (a.display_name as string) || 'Collaborator');
+      }
+    }
+
+    for (const c of commentRows) {
+      const body = ((c.body as string | null) ?? '').trim();
+      if (!body) continue;
+      const tid = c.task_id as string;
+      const taskTitle = taskMap.get(tid) || 'Task';
+      const authorName = authorById.get(c.user_id as string) || 'Collaborator';
+      const content = `Task: ${taskTitle}\nAuthor: ${authorName}\nComment: ${body}`;
+
+      candidates.push({
+        id: `live-comment-${c.id as string}`,
+        source_type: 'comment',
+        source_id: c.id as string,
+        task_id: tid,
+        source_label: `Comment on "${taskTitle}" by ${authorName}`,
+        chunk_index: 0,
+        content: content.slice(0, 1000),
+        score: 0.08 + keywordOverlapScore(queryTokens, content),
+      });
+    }
+  }
+
+  candidates.sort((a, b) => b.score - a.score);
+  return candidates.slice(0, opts.matchCount);
+}
+
+/**
+ * Performs Hybrid RAG retrieval (pgvector cosine + Postgres FTS via Reciprocal Rank Fusion)
+ * strictly scoped to `projectId`, with graceful live-table fallback pre-migration or on empty matches.
+ */
+export async function retrieveProjectContext(
+  admin: Admin,
+  opts: {
+    projectId: string;
+    query: string;
+    taskId?: string | null;
+    matchCount?: number;
+    /** Optional pre-fetched indexed chunk count to avoid duplicate DB count queries and skip unused embeddings when 0. */
+    knownIndexedCount?: number;
+  }
+): Promise<RetrieveContextResult> {
+  const matchCount = Math.min(Math.max(opts.matchCount ?? 8, 1), 16);
+  const safeTaskId =
+    opts.taskId && idSchema.safeParse(opts.taskId).success ? opts.taskId : null;
+
+  const totalIndexedCount =
+    typeof opts.knownIndexedCount === 'number'
+      ? opts.knownIndexedCount
+      : await getProjectChunkCount(admin, opts.projectId);
+
+  let chunks: RetrievedChunk[] = [];
+
+  if (totalIndexedCount > 0) {
+    const queryEmbedding = await generateEmbedding(opts.query, 'RETRIEVAL_QUERY');
+    const { data, error } = await admin.rpc('match_project_chunks', {
+      p_project_id: opts.projectId,
+      p_query_text: opts.query,
+      p_query_embedding: queryEmbedding ? formatVectorLiteral(queryEmbedding) : null,
+      p_match_count: matchCount,
+      p_task_id: safeTaskId,
+    });
+
+    if (!error && Array.isArray(data) && data.length > 0) {
+      chunks = (data as Array<Record<string, unknown>>).map((row) => ({
+        id: row.id as string,
+        source_type: row.source_type as AiSourceType,
+        source_id: row.source_id as string,
+        task_id: (row.task_id as string | null) ?? null,
+        source_label: (row.source_label as string) || 'Project Source',
+        chunk_index: Number(row.chunk_index ?? 0),
+        content: (row.content as string) || '',
+        score: Number(row.score ?? 0),
+      }));
+    } else if (error && !isMissingAiTable(error)) {
+      console.error('match_project_chunks rpc error:', error);
+    }
+  }
+
+  if (chunks.length === 0) {
+    chunks = await fallbackRetrieveLiveContext(admin, {
+      projectId: opts.projectId,
+      query: opts.query,
+      taskId: safeTaskId,
+      matchCount,
+    });
+  }
+
+  return {
+    chunks,
+    citations: toCitations(chunks),
+    totalIndexedCount,
+  };
+}
+
+// ---- Cross-Project Workspace RAG (Strictly Scoped to User's Authorized Projects) ----
+
+export interface WorkspaceProjectSummary {
+  id: string;
+  name: string;
+  status: string;
+  target_venue: string;
+  journal_tier?: string | null;
+  published_venue_name?: string | null;
+  owner_id?: string;
+  description: string | null;
+}
+
+export interface WorkspaceChunkCounts {
+  totalChunks: number;
+  countByProject: Map<string, number>;
+}
+
+export interface RetrieveWorkspaceContextResult {
+  chunks: RetrievedChunk[];
+  citations: AiCitation[];
+  totalIndexedCount: number;
+  workspaceSnapshot: string;
+}
+
+function getDhakaTodayIso(): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Dhaka',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+}
+
+/**
+ * Returns total and per-project indexed chunk counts across a set of authorized projects.
+ * Gracefully returns zeros if `projectIds` is empty or the AI table does not exist yet.
+ */
+export async function getWorkspaceChunkCounts(
+  admin: Admin,
+  projectIds: string[]
+): Promise<WorkspaceChunkCounts> {
+  const countByProject = new Map<string, number>();
+  for (const pid of projectIds) {
+    countByProject.set(pid, 0);
+  }
+
+  if (projectIds.length === 0) {
+    return { totalChunks: 0, countByProject };
+  }
+
+  const perProjectCounts = await Promise.all(
+    projectIds.map(async (pid) => ({
+      pid,
+      count: await getProjectChunkCount(admin, pid),
+    }))
+  );
+
+  let totalChunks = 0;
+  for (const { pid, count } of perProjectCounts) {
+    countByProject.set(pid, count);
+    totalChunks += count;
+  }
+
+  return { totalChunks, countByProject };
+}
+
+function toWorkspaceCitations(
+  chunks: RetrievedChunk[],
+  projectNameById: Map<string, string>
+): AiCitation[] {
+  return chunks.map((c) => {
+    const projId = c.project_id ?? null;
+    return {
+      source_type: c.source_type,
+      source_id: c.source_id,
+      task_id: c.task_id,
+      project_id: projId,
+      project_name: projId ? projectNameById.get(projId) ?? null : null,
+      label: c.source_label,
+      excerpt: buildExcerpt(c.content),
+    };
+  });
+}
+
+async function fallbackRetrieveWorkspaceLiveContext(
+  admin: Admin,
+  opts: {
+    projectIds: string[];
+    projectNameById: Map<string, string>;
+    query: string;
+    matchCount: number;
+  }
+): Promise<RetrievedChunk[]> {
+  const queryTokens = opts.query
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length >= 3)
+    .slice(0, 12);
+
+  const { data: tasks } = await admin
+    .from('tasks')
+    .select('id, project_id, title, description, status, due_date, is_sequential, updated_at')
+    .in('project_id', opts.projectIds)
+    .order('updated_at', { ascending: false })
+    .limit(60);
+
+  const taskRows = tasks ?? [];
+  const taskInfoById = new Map(
+    taskRows.map((t) => [
+      t.id as string,
+      {
+        title: (t.title as string) || 'Task',
+        projectId: t.project_id as string,
+      },
+    ])
+  );
+  const taskIds = taskRows.map((t) => t.id as string);
+
+  const candidates: RetrievedChunk[] = [];
+
+  for (const t of taskRows) {
+    const pid = t.project_id as string;
+    const projName = opts.projectNameById.get(pid) || 'Project';
+    const title = (t.title as string) || 'Untitled task';
+    const content = [
+      `Project: ${projName}`,
+      `Task Title: ${title}`,
+      `Status: ${t.status as string}`,
+      `Mode: ${t.is_sequential ? 'Sequential' : 'Independent'}`,
+      `Due Date: ${(t.due_date as string | null) || 'None'}`,
+      ...(t.description ? ['', `Description: ${(t.description as string).trim()}`] : []),
+    ].join('\n');
+
+    candidates.push({
+      id: `live-ws-task-${t.id as string}`,
+      project_id: pid,
+      source_type: 'task',
+      source_id: t.id as string,
+      task_id: t.id as string,
+      source_label: `Task: ${title}`,
+      chunk_index: 0,
+      content: content.slice(0, 1000),
+      score: 0.1 + keywordOverlapScore(queryTokens, content),
+    });
+  }
+
+  if (taskIds.length > 0) {
+    let commentRows: Array<Record<string, unknown>> = [];
+    const { data: commentsWithFlag, error: commentErr } = await admin
+      .from('comments')
+      .select('id, task_id, user_id, body, is_ai, created_at')
+      .in('task_id', taskIds)
+      .order('created_at', { ascending: false })
+      .limit(40);
+
+    if (commentErr && isMissingAiTable(commentErr)) {
+      const { data: legacyComments } = await admin
+        .from('comments')
+        .select('id, task_id, user_id, body, created_at')
+        .in('task_id', taskIds)
+        .order('created_at', { ascending: false })
+        .limit(40);
+      commentRows = (legacyComments ?? []) as Array<Record<string, unknown>>;
+    } else {
+      commentRows = ((commentsWithFlag ?? []) as Array<Record<string, unknown>>).filter(
+        (c) => c.is_ai !== true
+      );
+    }
+
+    const authorIds = [...new Set(commentRows.map((c) => c.user_id as string).filter(Boolean))];
+    const authorById = new Map<string, string>();
+    if (authorIds.length > 0) {
+      const { data: authors } = await admin
+        .from('profiles')
+        .select('id, display_name')
+        .in('id', authorIds);
+      for (const a of authors ?? []) {
+        authorById.set(a.id as string, (a.display_name as string) || 'Collaborator');
+      }
+    }
+
+    for (const c of commentRows) {
+      const body = ((c.body as string | null) ?? '').trim();
+      if (!body) continue;
+      const tid = c.task_id as string;
+      const info = taskInfoById.get(tid);
+      if (!info) continue;
+      const authorName = authorById.get(c.user_id as string) || 'Collaborator';
+      const projName = opts.projectNameById.get(info.projectId) || 'Project';
+      const content = `Project: ${projName}\nTask: ${info.title}\nAuthor: ${authorName}\nComment: ${body}`;
+
+      candidates.push({
+        id: `live-ws-comment-${c.id as string}`,
+        project_id: info.projectId,
+        source_type: 'comment',
+        source_id: c.id as string,
+        task_id: tid,
+        source_label: `Comment on "${info.title}" by ${authorName}`,
+        chunk_index: 0,
+        content: content.slice(0, 1000),
+        score: 0.08 + keywordOverlapScore(queryTokens, content),
+      });
+    }
+  }
+
+  const { data: attachments } = await admin
+    .from('task_attachments')
+    .select('id, project_id, task_id, file_name, mime_type, created_at')
+    .in('project_id', opts.projectIds)
+    .order('created_at', { ascending: false })
+    .limit(25);
+
+  for (const a of attachments ?? []) {
+    const pid = a.project_id as string;
+    const tid = a.task_id as string;
+    const fileName = (a.file_name as string) || 'attachment';
+    const taskTitle = taskInfoById.get(tid)?.title || 'Task';
+    const projName = opts.projectNameById.get(pid) || 'Project';
+    const content = `Project: ${projName}\nAttachment File: ${fileName}\nAttached to Task: ${taskTitle}`;
+
+    candidates.push({
+      id: `live-ws-attachment-${a.id as string}`,
+      project_id: pid,
+      source_type: 'attachment',
+      source_id: a.id as string,
+      task_id: tid,
+      source_label: `Attachment: ${fileName}`,
+      chunk_index: 0,
+      content,
+      score: 0.07 + keywordOverlapScore(queryTokens, content),
+    });
+  }
+
+  candidates.sort((a, b) => b.score - a.score);
+  return candidates.slice(0, opts.matchCount);
+}
+
+/**
+ * Retrieves cross-project workspace context strictly scoped to `opts.projects`
+ * (the authenticated user's authorized, non-archived, AI-enabled projects).
+ * Builds a structured User Workspace Snapshot (assigned tasks, Model B sign-off state,
+ * due dates, recent attached filenames) plus Hybrid RRF chunks with `project_id`/`project_name` citations.
+ */
+export async function retrieveWorkspaceContext(
+  admin: Admin,
+  opts: {
+    userId: string;
+    isOwner: boolean;
+    projects: WorkspaceProjectSummary[];
+    query: string;
+    matchCount?: number;
+    /** Optional pre-fetched total chunk count to skip unused embedding calls when 0. */
+    knownTotalChunks?: number;
+  }
+): Promise<RetrieveWorkspaceContextResult> {
+  const projectIds = opts.projects.map((p) => p.id);
+  if (projectIds.length === 0) {
+    return {
+      chunks: [],
+      citations: [],
+      totalIndexedCount: 0,
+      workspaceSnapshot: '',
+    };
+  }
+
+  const matchCount = Math.min(Math.max(opts.matchCount ?? 10, 1), 16);
+  const projectNameById = new Map(opts.projects.map((p) => [p.id, p.name]));
+  const todayDhaka = getDhakaTodayIso();
+
+  const totalChunksPromise =
+    typeof opts.knownTotalChunks === 'number'
+      ? Promise.resolve(opts.knownTotalChunks)
+      : getWorkspaceChunkCounts(admin, projectIds).then((c) => c.totalChunks);
+
+  // Run snapshot DB queries in parallel; skip Gemini embedding call completely if 0 chunks are indexed
+  const [totalIndexedCount, tasksRes, attachmentsRes, membersRes] = await Promise.all([
+    totalChunksPromise,
+    admin
+      .from('tasks')
+      .select(
+        'id, project_id, assigned_to, title, status, due_date, is_sequential, completed_at, completed_by, created_at, updated_at'
+      )
+      .in('project_id', projectIds)
+      .order('status', { ascending: false })
+      .order('due_date', { ascending: true, nullsFirst: false })
+      .order('updated_at', { ascending: false })
+      .limit(500),
+    admin
+      .from('task_attachments')
+      .select('id, project_id, task_id, file_name, created_at')
+      .in('project_id', projectIds)
+      .order('created_at', { ascending: false })
+      .limit(25),
+    admin
+      .from('project_members')
+      .select('project_id, user_id')
+      .in('project_id', projectIds),
+  ]);
+
+  const queryEmbedding =
+    totalIndexedCount > 0 ? await generateEmbedding(opts.query, 'RETRIEVAL_QUERY') : null;
+
+  // Resolve collaborator & owner names per project
+  const memberIdsByProject = new Map<string, Set<string>>();
+  const allMemberIds = new Set<string>();
+  for (const p of opts.projects) {
+    const set = new Set<string>();
+    if (p.owner_id) {
+      set.add(p.owner_id);
+      allMemberIds.add(p.owner_id);
+    }
+    memberIdsByProject.set(p.id, set);
+  }
+  for (const m of membersRes.data ?? []) {
+    const pid = m.project_id as string;
+    const uid = m.user_id as string;
+    if (!pid || !uid) continue;
+    allMemberIds.add(uid);
+    const set = memberIdsByProject.get(pid) ?? new Set<string>();
+    set.add(uid);
+    memberIdsByProject.set(pid, set);
+  }
+
+  const profileById = new Map<string, { display_name: string; is_owner: boolean }>();
+  if (allMemberIds.size > 0) {
+    const { data: teamProfiles } = await admin
+      .from('profiles')
+      .select('id, display_name, is_owner')
+      .in('id', [...allMemberIds])
+      .eq('is_active', true);
+    for (const p of teamProfiles ?? []) {
+      profileById.set(p.id as string, {
+        display_name: (p.display_name as string) || 'Collaborator',
+        is_owner: Boolean(p.is_owner),
+      });
+    }
+  }
+
+  const allTasks = (tasksRes.data ?? []) as Array<{
+    id: string;
+    project_id: string;
+    assigned_to: string | null;
+    title: string;
+    status: string;
+    due_date: string | null;
+    is_sequential: boolean;
+    completed_at: string | null;
+    completed_by: string | null;
+    created_at: string;
+    updated_at: string;
+  }>;
+
+  const taskIds = allTasks.map((t) => t.id);
+  const taskTitleById = new Map(allTasks.map((t) => [t.id, t.title]));
+  const assigneesMap = await fetchTaskAssigneesMap(admin, taskIds);
+
+  const getTaskAssignees = (task: (typeof allTasks)[number]): TaskAssignee[] => {
+    const mapped = assigneesMap?.get(task.id);
+    if (mapped && mapped.length > 0) return mapped;
+    if (task.assigned_to) {
+      const done = task.status === 'completed';
+      return [
+        {
+          task_id: task.id,
+          user_id: task.assigned_to,
+          assigned_at: task.created_at,
+          completed_at: done ? task.completed_at || task.updated_at : null,
+          completed_by: done ? task.completed_by || task.assigned_to : null,
+        },
+      ];
+    }
+    return [];
+  };
+
+  const myTasks: string[] = [];
+  const otherPendingTasks: string[] = [];
+
+  for (const task of allTasks) {
+    const assignees = getTaskAssignees(task);
+    const myRecord = assignees.find((a) => a.user_id === opts.userId);
+    const projName = projectNameById.get(task.project_id) || 'Project';
+    const isOverdue = task.status === 'pending' && Boolean(task.due_date) && (task.due_date as string) < todayDhaka;
+    const dueLabel = task.due_date ? `due ${task.due_date}${isOverdue ? ' [OVERDUE]' : ''}` : 'no due date';
+
+    if (myRecord) {
+      const sharedInfo =
+        assignees.length > 1
+          ? ` | shared (${assignees.filter((a) => Boolean(a.completed_at)).length}/${assignees.length} signed off; your sign-off: ${myRecord.completed_at ? 'done' : 'pending'})`
+          : '';
+      myTasks.push(
+        `- [${projName}] "${task.title}" (${task.status}, ${dueLabel}${task.is_sequential ? ', sequential' : ''}${sharedInfo})`
+      );
+    } else if (opts.isOwner && task.status === 'pending') {
+      const sharedInfo =
+        assignees.length > 1
+          ? ` | shared ${assignees.filter((a) => Boolean(a.completed_at)).length}/${assignees.length} signed off`
+          : '';
+      otherPendingTasks.push(
+        `- [${projName}] "${task.title}" (pending, ${dueLabel}${sharedInfo})`
+      );
+    }
+  }
+
+  const recentFiles = (attachmentsRes.data ?? []).map((a) => {
+    const projName = projectNameById.get(a.project_id as string) || 'Project';
+    const taskTitle = taskTitleById.get(a.task_id as string) || 'Task';
+    return `- [${projName}] ${a.file_name as string} (on task "${taskTitle}", uploaded ${((a.created_at as string) || '').slice(0, 10)})`;
+  });
+
+  const taskCountsByProject = new Map<string, { total: number; completed: number; pending: number }>();
+  for (const pid of projectIds) {
+    taskCountsByProject.set(pid, { total: 0, completed: 0, pending: 0 });
+  }
+  for (const t of allTasks) {
+    const stats = taskCountsByProject.get(t.project_id);
+    if (!stats) continue;
+    stats.total++;
+    if (t.status === 'completed') stats.completed++;
+    else stats.pending++;
+  }
+
+  const snapshotLines: string[] = [
+    `Date (Asia/Dhaka): ${todayDhaka}`,
+    '',
+    `Authorized Active Projects (${opts.projects.length}):`,
+    ...opts.projects.map((p) => {
+      const parts: string[] = [`status: ${p.status}`];
+      if (p.target_venue) {
+        parts.push(`target: ${p.target_venue}${p.journal_tier ? ` (${p.journal_tier})` : ''}`);
+      }
+      if (p.published_venue_name) {
+        parts.push(`submitted/published venue: ${p.published_venue_name}`);
+      }
+      const counts = taskCountsByProject.get(p.id) ?? { total: 0, completed: 0, pending: 0 };
+      parts.push(`tasks: ${counts.total} total (${counts.completed} completed, ${counts.pending} pending)`);
+
+      const teamIds = [...(memberIdsByProject.get(p.id) ?? [])];
+      const teamNames = teamIds
+        .map((uid) => profileById.get(uid))
+        .filter((prof): prof is { display_name: string; is_owner: boolean } => Boolean(prof))
+        .sort((a, b) => Number(b.is_owner) - Number(a.is_owner))
+        .map((prof) => (prof.is_owner ? `${prof.display_name} (Owner)` : prof.display_name));
+      parts.push(`team/collaborators: ${teamNames.length > 0 ? teamNames.join(', ') : 'none'}`);
+
+      if (p.description) {
+        const cleanDesc = p.description.replace(/\s+/g, ' ').trim().slice(0, 180);
+        if (cleanDesc) parts.push(`notes: ${cleanDesc}`);
+      }
+      return `- ${p.name} (${parts.join('; ')})`;
+    }),
+    '',
+    `Tasks Assigned to You (${myTasks.length}):`,
+    ...(myTasks.length > 0 ? myTasks.slice(0, 35) : ['- No tasks directly assigned to you right now.']),
+  ];
+
+  if (opts.isOwner && otherPendingTasks.length > 0) {
+    snapshotLines.push(
+      '',
+      `Other Pending Tasks Across Your Projects (${otherPendingTasks.length}):`,
+      ...otherPendingTasks.slice(0, 20)
+    );
+  }
+
+  if (recentFiles.length > 0) {
+    snapshotLines.push(
+      '',
+      `Recent Attached Documents (${recentFiles.length}):`,
+      ...recentFiles.slice(0, 20)
+    );
+  }
+
+  const workspaceSnapshot = wrapUntrustedData(
+    'workspace_snapshot',
+    snapshotLines.join('\n')
+  );
+
+  // Hybrid cross-project RAG search via `match_workspace_chunks` RPC
+  let chunks: RetrievedChunk[] = [];
+
+  if (totalIndexedCount > 0) {
+    const { data, error } = await admin.rpc('match_workspace_chunks', {
+      p_project_ids: projectIds,
+      p_query_text: opts.query,
+      p_query_embedding: queryEmbedding ? formatVectorLiteral(queryEmbedding) : null,
+      p_match_count: matchCount,
+    });
+
+    if (!error && Array.isArray(data) && data.length > 0) {
+      chunks = (data as Array<Record<string, unknown>>).map((row) => ({
+        id: row.id as string,
+        project_id: (row.project_id as string | null) ?? null,
+        source_type: row.source_type as AiSourceType,
+        source_id: row.source_id as string,
+        task_id: (row.task_id as string | null) ?? null,
+        source_label: (row.source_label as string) || 'Project Source',
+        chunk_index: Number(row.chunk_index ?? 0),
+        content: (row.content as string) || '',
+        score: Number(row.score ?? 0),
+      }));
+    } else if (error && !isMissingAiTable(error)) {
+      console.error('match_workspace_chunks rpc error:', error);
+    }
+  }
+
+  if (chunks.length === 0) {
+    chunks = await fallbackRetrieveWorkspaceLiveContext(admin, {
+      projectIds,
+      projectNameById,
+      query: opts.query,
+      matchCount,
+    });
+  }
+
+  return {
+    chunks,
+    citations: toWorkspaceCitations(chunks, projectNameById),
+    totalIndexedCount,
+    workspaceSnapshot,
+  };
+}

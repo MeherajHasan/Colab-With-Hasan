@@ -105,7 +105,9 @@ export async function createUser(data: {
     expires_at: new Date(Date.now() + 10 * 60 * 1000).toISOString(), // 10 min
   });
 
-  console.log(`[OTP] Invite OTP for ${data.email}: ${otp}`);
+  if (process.env.NODE_ENV === 'development') {
+    console.log(`[OTP] Invite OTP generated for ${data.email}`);
+  }
 
   await sendEmail({
     to: data.email,
@@ -149,7 +151,9 @@ export async function forcePasswordReset(userId: string) {
   const randomPassword = crypto.randomBytes(32).toString('hex');
   await admin.auth.admin.updateUserById(userId, { password: randomPassword });
 
-  console.log(`[OTP] Force password reset OTP for ${profile.email}: ${otp}`);
+  if (process.env.NODE_ENV === 'development') {
+    console.log(`[OTP] Force password reset OTP generated for ${profile.email}`);
+  }
 
   await sendEmail({
     to: profile.email,

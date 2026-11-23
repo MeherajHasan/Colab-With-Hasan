@@ -7,6 +7,8 @@ import { createClient } from '@/lib/supabase/client';
 import { isSupabaseConfigured } from '@/lib/supabase/config';
 import { Plus, UserPlus, SlidersHorizontal } from 'lucide-react';
 import { CollaboratorBadge, PageHeader, type StatCardItem } from '@/components/ui';
+import { LumiAvatar } from '@/components/ai/LumiAvatar';
+import { AskLumiDrawer } from '@/components/ai/AskLumiDrawer';
 import { PageTransition } from '@/components/layout/PageTransition';
 import { ProjectCard } from '@/components/dashboard/ProjectCard';
 import { AddUserModal } from '@/components/modals/AddUserModal';
@@ -80,6 +82,7 @@ export function DashboardContent({
   const [statusFilter, setStatusFilter] = useState<ProjectStatus | 'All'>('All');
   const [showAddUser, setShowAddUser] = useState(false);
   const [showCreateProject, setShowCreateProject] = useState(false);
+  const [showAskLumi, setShowAskLumi] = useState(false);
   const router = useRouter();
 
   // Live dashboard: when anyone changes a project, its members, or its tasks, refresh the
@@ -264,26 +267,37 @@ export function DashboardContent({
         }
         stats={headerStats}
         actions={
-          profile.is_owner ? (
-            <>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm min-h-[40px]"
-                onClick={() => setShowAddUser(true)}
-              >
-                <UserPlus size={15} />
-                <span>Add user</span>
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary min-h-[40px]"
-                onClick={() => setShowCreateProject(true)}
-              >
-                <Plus size={16} />
-                <span>New project</span>
-              </button>
-            </>
-          ) : undefined
+          <>
+            <button
+              type="button"
+              className="btn btn-sm min-h-[40px] border border-signal/40 bg-signal-dim/50 hover:bg-signal-dim hover:border-signal text-ink font-display text-xs sm:text-sm"
+              onClick={() => setShowAskLumi(true)}
+              title="Ask Lumi across all your assigned projects, tasks, and attached documents"
+            >
+              <LumiAvatar size="xs" />
+              <span>Ask Lumi</span>
+            </button>
+            {profile.is_owner && (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm min-h-[40px]"
+                  onClick={() => setShowAddUser(true)}
+                >
+                  <UserPlus size={15} />
+                  <span>Add user</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary min-h-[40px]"
+                  onClick={() => setShowCreateProject(true)}
+                >
+                  <Plus size={16} />
+                  <span>New project</span>
+                </button>
+              </>
+            )}
+          </>
         }
       />
 
@@ -476,6 +490,25 @@ export function DashboardContent({
           existingUsers={allCollaborators}
         />
       )}
+
+      {/* Workspace Lumi AI Assistant Drawer + Floating Launcher */}
+      <AskLumiDrawer
+        key={`lumi-workspace-${profile.id}`}
+        mode="workspace"
+        userId={profile.id}
+        open={showAskLumi}
+        onOpenChange={setShowAskLumi}
+        isOwner={profile.is_owner}
+        showFloatingLauncher={!showAddUser && !showCreateProject}
+        onNavigateCitation={(citation) => {
+          if (citation.project_id) {
+            const url = citation.task_id
+              ? `/projects/${citation.project_id}?taskId=${citation.task_id}`
+              : `/projects/${citation.project_id}`;
+            router.push(url);
+          }
+        }}
+      />
     </PageTransition>
   );
 }

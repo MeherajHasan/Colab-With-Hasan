@@ -60,6 +60,8 @@ export interface Project {
   publication_link: string | null;
   owner_id: string;
   archived_at: string | null;
+  /** Whether Lumi AI indexing & assistant features are enabled for this project (default true) */
+  ai_enabled?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -108,6 +110,8 @@ export interface Comment {
   user_id: string;
   body: string;
   parent_comment_id?: string | null;
+  /** True when authored by Lumi AI in response to an @lumi / @bot mention */
+  is_ai?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -197,4 +201,75 @@ export interface ProjectWithMemberProgress extends Project {
   })[];
   total_task_count: number;
   total_completed_count: number;
+}
+
+// ---- Lumi AI / RAG / Agentic Planner types ----
+
+export type AiProviderName = 'gemini' | 'groq' | 'deterministic';
+
+export interface AiCitation {
+  source_type: 'task' | 'comment' | 'attachment';
+  source_id: string;
+  task_id: string | null;
+  project_id?: string | null;
+  project_name?: string | null;
+  label: string;
+  excerpt: string;
+}
+
+export interface AiAskResponse {
+  answer: string;
+  citations: AiCitation[];
+  provider: AiProviderName;
+  indexedChunkCount: number;
+  remainingQuota: number;
+}
+
+export interface AiPlannedSubtask {
+  title: string;
+  description?: string;
+}
+
+export interface AiPlannedTask {
+  title: string;
+  description?: string;
+  assigneeIds: string[];
+  is_sequential: boolean;
+  due_date?: string | null;
+  subtasks: AiPlannedSubtask[];
+}
+
+export interface AiPlanResponse {
+  summary: string;
+  rationale: string;
+  tasks: AiPlannedTask[];
+  toolSteps: string[];
+  provider: AiProviderName;
+  remainingQuota: number;
+}
+
+export interface AiBottleneckItem {
+  taskId: string;
+  title: string;
+  kind: 'overdue' | 'sequential_blocker' | 'shared_pending';
+  detail: string;
+}
+
+export interface AiCatchupMetrics {
+  totalTasks: number;
+  completedTasks: number;
+  overdueCount: number;
+  sequentialBlockerCount: number;
+  pendingSharedCount: number;
+  recentCommentCount: number;
+  recentAttachmentCount: number;
+  bottlenecks: AiBottleneckItem[];
+}
+
+export interface AiCatchupResponse {
+  summary: string;
+  highlights: string[];
+  metrics: AiCatchupMetrics;
+  provider: AiProviderName;
+  remainingQuota: number;
 }

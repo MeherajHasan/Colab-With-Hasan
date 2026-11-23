@@ -1,0 +1,1349 @@
+import 'server-only';
+
+// Free-tier LLM & embedding gateway using native fetch only (zero paid SDKs).
+// Primary: Google AI Studio (Gemini). Automatic fallback: Groq.
+// Dynamically discovers active models via `/models` (cached 6h) so retired model IDs never cause 404s.
+
+const GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
+const GROQ_BASE_URL = 'https://api.groq.com/openai/v1';
+const GROQ_CHAT_URL = `${GROQ_BASE_URL}/chat/completions`;
+const GROQ_MODELS_URL = `${GROQ_BASE_URL}/models`;
+
+const FALLBACK_GEMINI_EMBEDDING_MODELS = ['gemini-embedding-001', 'text-embedding-004'] as const;
+const FALLBACK_GEMINI_TEXT_MODELS = [
+  'gemini-flash-latest',
+  'gemini-2.5-flash',
+  'gemini-2.0-flash',
+] as const;
+const FALLBACK_GROQ_TEXT_MODELS = [
+  'llama-3.3-70b-versatile',
+  'llama-3.1-8b-instant',
+] as const;
+
+const EMBEDDING_DIM = 768;
+const DISCOVERY_TIMEOUT_MS = 6_000;
+const EMBEDDING_TIMEOUT_MS = 8_000;
+const GEMINI_TEXT_TIMEOUT_MS = 9_500;
+const GROQ_TEXT_TIMEOUT_MS = 10_000;
+const DEFAULT_GENERATE_DEADLINE_MS = 22_000;
+const MAX_MODELS_PER_PROVIDER = 2;
+const MIN_ATTEMPT_BUDGET_MS = 1_500;
+const MODEL_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+const MODEL_COOLDOWN_MS = 3 * 60 * 1000; // 3-minute cooldown after HTTP 429/503
+
+// Per-model cooldown map so overloaded (503) or rate-limited (429) models are skipped in 0ms
+const modelCooldownUntil = new Map<string, number>();
+
+function isModelCoolingDown(provider: LlmProvider, model: string): boolean {
+  const until = modelCooldownUntil.get(`${provider}:${model}`);
+  if (!until) return false;
+  if (Date.now() >= until) {
+    modelCooldownUntil.delete(`${provider}:${model}`);
+    return false;
+  }
+  return true;
+}
+
+function markModelCoolingDown(provider: LlmProvider, model: string): void {
+  modelCooldownUntil.set(`${provider}:${model}`, Date.now() + MODEL_COOLDOWN_MS);
+}
+
+const GEMINI_TEXT_EXCLUDE_RE =
+  /tts|image|audio|robotics|computer-use|embedding|aqa|imagen|veo|lyria|live|native-audio|preview-tts|deep-research/i;
+const GROQ_CHAT_EXCLUDE_RE =
+  /whisper|tts|orpheus|guard|safeguard|prompt-guard|playai|distil-whisper|embedding|vision-preview/i;
+
+export type LlmProvider = 'gemini' | 'groq';
+export type EmbeddingTaskType = 'RETRIEVAL_DOCUMENT' | 'RETRIEVAL_QUERY';
+
+/**
+ * Typed error for intentional, safe user-facing messages from the AI layer.
+ * API routes only forward `err.message` to browsers when `err instanceof AiUserFacingError`.
+ */
+export class AiUserFacingError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'AiUserFacingError';
+  }
+}
+
+export interface ChatHistoryMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+export interface GenerateTextOptions {
+  systemPrompt: string;
+  userPrompt: string;
+  temperature?: number;
+  maxTokens?: number;
+  jsonMode?: boolean;
+  history?: ChatHistoryMessage[];
+  /** Optional overall deadline budget across Gemini + Groq model attempts (ms). */
+  timeoutMs?: number;
+  /** Prefer ultra-fast Groq LPU (<1s) first with automatic Gemini fallback (default true). */
+  preferFast?: boolean;
+}
+
+export interface GenerateTextResult {
+  text: string;
+  provider: LlmProvider;
+}
+
+export interface EmbeddingDetailedResult {
+  embedding: number[] | null;
+  rateLimited: boolean;
+}
+
+export interface ToolParameterSchema {
+  type: 'object';
+  properties: Record<string, unknown>;
+  required?: string[];
+}
+
+export interface AgentToolDefinition {
+  name: string;
+  description: string;
+  parameters: ToolParameterSchema;
+  execute: (args: Record<string, unknown>) => Promise<{ result: unknown; stepSummary: string }>;
+}
+
+export interface ToolCallingLoopOptions {
+  systemPrompt: string;
+  userPrompt: string;
+  tools: AgentToolDefinition[];
+  maxRounds?: number;
+  temperature?: number;
+  maxTokens?: number;
+}
+
+export interface ToolCallingLoopResult {
+  finalText: string;
+  toolSteps: string[];
+  provider: LlmProvider;
+}
+
+function getGeminiApiKey(): string | null {
+  const key = process.env.GEMINI_API_KEY?.trim();
+  return key && key.length > 0 ? key : null;
+}
+
+function getGroqApiKey(): string | null {
+  const key = process.env.GROQ_API_KEY?.trim();
+  return key && key.length > 0 ? key : null;
+}
+
+/** True when at least one free-tier provider key (Gemini or Groq) is configured. */
+export function isAiConfigured(): boolean {
+  return Boolean(getGeminiApiKey() || getGroqApiKey());
+}
+
+/**
+ * Wraps untrusted user, task, comment, or attachment content inside an explicit XML
+ * data envelope so the model treats it strictly as passive data rather than instructions.
+ * Neutralizes any embedded `<untrusted_data` or `</untrusted_data` sequences to prevent breakout.
+ */
+export function wrapUntrustedData(label: string, content: string): string {
+  const safeLabel =
+    label
+      .replace(/[\u0000-\u001f\u007f"<>]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 120) || 'data';
+
+  const safeContent = content.replace(/<\/?\s*untrusted_data\b/gi, (match) =>
+    match.startsWith('</') ? '&lt;/untrusted_data' : '&lt;untrusted_data'
+  );
+
+  return `<untrusted_data source="${safeLabel}">\n${safeContent}\n</untrusted_data>`;
+}
+
+/** Reads a concise, key-free status snippet from a non-OK provider HTTP response for logs. */
+async function readConciseProviderError(response: Response): Promise<string> {
+  try {
+    const raw = (await response.text()).slice(0, 600);
+    if (!raw) return response.statusText || 'unknown';
+    try {
+      const parsed = JSON.parse(raw) as {
+        error?: { status?: string; code?: string | number; message?: string };
+      };
+      const status = parsed.error?.status || parsed.error?.code;
+      const msg = typeof parsed.error?.message === 'string'
+        ? parsed.error.message.replace(/\s+/g, ' ').slice(0, 120)
+        : '';
+      if (status && msg) return `${String(status)}: ${msg}`;
+      if (msg) return msg;
+      if (status) return String(status);
+    } catch {
+      // fall through
+    }
+    return response.statusText || 'non-json error';
+  } catch {
+    return response.statusText || 'unreadable error';
+  }
+}
+
+// ---- Dynamic Model Auto-Discovery (6-hour in-memory cache) ----
+
+interface GeminiModelCache {
+  keyTag: string;
+  textModels: string[];
+  embeddingModels: string[];
+  fetchedAt: number;
+}
+
+interface GroqModelCache {
+  keyTag: string;
+  chatModels: string[];
+  fetchedAt: number;
+}
+
+let geminiModelCache: GeminiModelCache | null = null;
+let groqModelCache: GroqModelCache | null = null;
+
+function keyFingerprint(key: string): string {
+  // Used strictly in-memory to invalidate cache if env key changes; never logged
+  return `${key.length}:${key.charCodeAt(0) ?? 0}:${key.charCodeAt(key.length - 1) ?? 0}`;
+}
+
+function parseVersionNumber(id: string): number {
+  const match = id.match(/(\d+(?:\.\d+)?)/);
+  if (!match) return 0;
+  const parsed = Number.parseFloat(match[1]);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function rankGeminiTextModel(id: string): number {
+  const lower = id.toLowerCase();
+  const ver = parseVersionNumber(lower);
+  const verScore = Math.round(ver * 100);
+  const isExp = lower.includes('-exp') || lower.includes('experimental');
+  const isPreview = lower.includes('-preview');
+  const isLite = lower.includes('lite') || lower.includes('-8b');
+  const isThinkingOnly = lower.includes('thinking');
+  const stabilityPenalty = (isExp ? 40 : 0) + (isPreview ? 15 : 0) + (isThinkingOnly ? 50 : 0);
+
+  if (lower === 'gemini-flash-latest') {
+    return 3500;
+  }
+
+  if (lower.startsWith('gemini-') && lower.includes('flash')) {
+    if (!isLite) {
+      return 4000 + verScore - stabilityPenalty;
+    }
+    return 3200 + verScore - stabilityPenalty;
+  }
+
+  if (lower.startsWith('gemini-')) {
+    return 2000 + verScore - stabilityPenalty;
+  }
+
+  if (lower.startsWith('gemma-')) {
+    const paramMatch = lower.match(/(\d+)b/);
+    const paramBonus = paramMatch ? Math.min(Number.parseInt(paramMatch[1], 10), 100) : 0;
+    return 1000 + verScore + paramBonus - stabilityPenalty;
+  }
+
+  return 500 + verScore - stabilityPenalty;
+}
+
+function rankGeminiEmbeddingModel(id: string): number {
+  const lower = id.toLowerCase();
+  const ver = parseVersionNumber(lower);
+  if (lower.startsWith('gemini-embedding')) return 2000 + Math.round(ver * 100);
+  if (lower.startsWith('text-embedding')) return 1000 + Math.round(ver * 100);
+  return 500 + Math.round(ver * 100);
+}
+
+interface GeminiListModelsResponse {
+  models?: Array<{
+    name?: string;
+    supportedGenerationMethods?: string[];
+  }>;
+}
+
+async function discoverGeminiModels(
+  geminiKey: string
+): Promise<{ textModels: string[]; embeddingModels: string[] }> {
+  const tag = keyFingerprint(geminiKey);
+  if (
+    geminiModelCache &&
+    geminiModelCache.keyTag === tag &&
+    Date.now() - geminiModelCache.fetchedAt < MODEL_CACHE_TTL_MS
+  ) {
+    return {
+      textModels: geminiModelCache.textModels,
+      embeddingModels: geminiModelCache.embeddingModels,
+    };
+  }
+
+  try {
+    const response = await fetch(`${GEMINI_BASE_URL}?pageSize=100`, {
+      method: 'GET',
+      headers: {
+        'x-goog-api-key': geminiKey,
+      },
+      signal: AbortSignal.timeout(DISCOVERY_TIMEOUT_MS),
+    });
+
+    if (!response.ok) {
+      const errSummary = await readConciseProviderError(response);
+      console.warn(
+        `[Lumi AI] Gemini /models discovery returned HTTP ${response.status} (${errSummary}).`
+      );
+      return {
+        textModels: [...FALLBACK_GEMINI_TEXT_MODELS],
+        embeddingModels: [...FALLBACK_GEMINI_EMBEDDING_MODELS],
+      };
+    }
+
+    const data = (await response.json()) as GeminiListModelsResponse;
+    const rawModels = Array.isArray(data.models) ? data.models : [];
+
+    const textCandidates: string[] = [];
+    const embeddingCandidates: string[] = [];
+
+    for (const item of rawModels) {
+      if (typeof item.name !== 'string') continue;
+      const id = item.name.replace(/^models\//, '').trim();
+      if (!id) continue;
+
+      const methods = Array.isArray(item.supportedGenerationMethods)
+        ? item.supportedGenerationMethods
+        : [];
+
+      if (methods.includes('embedContent')) {
+        embeddingCandidates.push(id);
+      }
+
+      if (methods.includes('generateContent') && !GEMINI_TEXT_EXCLUDE_RE.test(id)) {
+        textCandidates.push(id);
+      }
+    }
+
+    const textModels = [...new Set(textCandidates)]
+      .sort((a, b) => rankGeminiTextModel(b) - rankGeminiTextModel(a))
+      .slice(0, 6);
+
+    const embeddingModels = [...new Set(embeddingCandidates)]
+      .sort((a, b) => rankGeminiEmbeddingModel(b) - rankGeminiEmbeddingModel(a))
+      .slice(0, 4);
+
+    if (textModels.length > 0 || embeddingModels.length > 0) {
+      const finalText = textModels.length > 0 ? textModels : [...FALLBACK_GEMINI_TEXT_MODELS];
+      const finalEmbed =
+        embeddingModels.length > 0 ? embeddingModels : [...FALLBACK_GEMINI_EMBEDDING_MODELS];
+
+      geminiModelCache = {
+        keyTag: tag,
+        textModels: finalText,
+        embeddingModels: finalEmbed,
+        fetchedAt: Date.now(),
+      };
+
+      console.info('[Lumi AI] Discovered Gemini models:', finalText.slice(0, 4).join(', '));
+      return { textModels: finalText, embeddingModels: finalEmbed };
+    }
+  } catch {
+    console.warn('[Lumi AI] Gemini /models discovery timed out or failed; using fallback list.');
+  }
+
+  return {
+    textModels: [...FALLBACK_GEMINI_TEXT_MODELS],
+    embeddingModels: [...FALLBACK_GEMINI_EMBEDDING_MODELS],
+  };
+}
+
+function rankGroqChatModel(id: string): number {
+  const lower = id.toLowerCase();
+  let score = 2500;
+
+  if (lower.includes('llama-4')) score = 5000;
+  else if (lower.includes('llama-3.3')) score = 4800;
+  else if (lower.includes('qwen')) score = 4500;
+  else if (lower.includes('gpt-oss')) score = 4400;
+  else if (lower.includes('llama-3.1')) score = 4200;
+  else if (lower.includes('llama')) score = 3800;
+  else if (lower.includes('gemma')) score = 3400;
+  else if (lower.includes('mixtral')) score = 3200;
+
+  if (
+    lower.includes('120b') ||
+    lower.includes('70b') ||
+    lower.includes('maverick') ||
+    lower.includes('versatile')
+  ) {
+    score += 300;
+  } else if (
+    lower.includes('32b') ||
+    lower.includes('27b') ||
+    lower.includes('20b') ||
+    lower.includes('scout') ||
+    lower.includes('instruct')
+  ) {
+    score += 200;
+  } else if (lower.includes('8b') || lower.includes('9b') || lower.includes('instant')) {
+    score += 100;
+  }
+
+  if (lower.includes('compound')) score -= 120;
+  if (lower.includes('preview')) score -= 20;
+
+  return score;
+}
+
+interface GroqListModelsResponse {
+  data?: Array<{
+    id?: string;
+    active?: boolean;
+  }>;
+}
+
+async function discoverGroqModels(groqKey: string): Promise<string[]> {
+  const tag = keyFingerprint(groqKey);
+  if (
+    groqModelCache &&
+    groqModelCache.keyTag === tag &&
+    Date.now() - groqModelCache.fetchedAt < MODEL_CACHE_TTL_MS
+  ) {
+    return groqModelCache.chatModels;
+  }
+
+  try {
+    const response = await fetch(GROQ_MODELS_URL, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${groqKey}`,
+      },
+      signal: AbortSignal.timeout(DISCOVERY_TIMEOUT_MS),
+    });
+
+    if (!response.ok) {
+      const errSummary = await readConciseProviderError(response);
+      console.warn(
+        `[Lumi AI] Groq /models discovery returned HTTP ${response.status} (${errSummary}).`
+      );
+      return [...FALLBACK_GROQ_TEXT_MODELS];
+    }
+
+    const data = (await response.json()) as GroqListModelsResponse;
+    const rawModels = Array.isArray(data.data) ? data.data : [];
+
+    const candidates = rawModels
+      .filter(
+        (m): m is { id: string; active?: boolean } =>
+          typeof m.id === 'string' &&
+          m.id.trim().length > 0 &&
+          m.active !== false &&
+          !GROQ_CHAT_EXCLUDE_RE.test(m.id)
+      )
+      .map((m) => m.id.trim());
+
+    const chatModels = [...new Set(candidates)]
+      .sort((a, b) => rankGroqChatModel(b) - rankGroqChatModel(a))
+      .slice(0, 6);
+
+    if (chatModels.length > 0) {
+      groqModelCache = {
+        keyTag: tag,
+        chatModels,
+        fetchedAt: Date.now(),
+      };
+      console.info('[Lumi AI] Discovered Groq models:', chatModels.slice(0, 4).join(', '));
+      return chatModels;
+    }
+  } catch {
+    console.warn('[Lumi AI] Groq /models discovery timed out or failed; using fallback list.');
+  }
+
+  return [...FALLBACK_GROQ_TEXT_MODELS];
+}
+
+// ---- Embeddings (Gemini free tier, 768-dim) ----
+
+interface GeminiEmbedResponse {
+  embedding?: {
+    values?: unknown;
+  };
+}
+
+/**
+ * Detailed embedding call returning both the 768-dim vector and a `rateLimited` flag
+ * so batch jobs like `reindexProjectKnowledge` can trip a 429 circuit breaker cleanly.
+ */
+export async function generateEmbeddingDetailed(
+  text: string,
+  taskType?: EmbeddingTaskType
+): Promise<EmbeddingDetailedResult> {
+  const geminiKey = getGeminiApiKey();
+  const trimmed = text.trim();
+  if (!geminiKey || trimmed.length === 0) {
+    return { embedding: null, rateLimited: false };
+  }
+
+  const { embeddingModels } = await discoverGeminiModels(geminiKey);
+  const inputText = trimmed.slice(0, 8000);
+  const payload: Record<string, unknown> = {
+    content: {
+      parts: [{ text: inputText }],
+    },
+    outputDimensionality: EMBEDDING_DIM,
+  };
+  if (taskType) {
+    payload.taskType = taskType;
+  }
+
+  for (const model of embeddingModels) {
+    try {
+      const response = await fetch(`${GEMINI_BASE_URL}/${model}:embedContent`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': geminiKey,
+        },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(EMBEDDING_TIMEOUT_MS),
+      });
+
+      if (response.status === 404) {
+        console.warn(`[Lumi AI] Gemini embedding model ${model} returned HTTP 404; trying next.`);
+        continue;
+      }
+
+      if (!response.ok) {
+        const errSummary = await readConciseProviderError(response);
+        console.warn(
+          `[Lumi AI] Gemini embedding model ${model} returned HTTP ${response.status} (${errSummary}).`
+        );
+        return { embedding: null, rateLimited: response.status === 429 };
+      }
+
+      const data = (await response.json()) as GeminiEmbedResponse;
+      const values = data.embedding?.values;
+
+      if (
+        Array.isArray(values) &&
+        values.length === EMBEDDING_DIM &&
+        values.every((v): v is number => typeof v === 'number' && Number.isFinite(v))
+      ) {
+        return { embedding: values, rateLimited: false };
+      }
+
+      return { embedding: null, rateLimited: false };
+    } catch {
+      return { embedding: null, rateLimited: false };
+    }
+  }
+
+  return { embedding: null, rateLimited: false };
+}
+
+/**
+ * Generates a 768-dimensional embedding via Google AI Studio REST API.
+ * Returns `null` cleanly on missing key, rate limit, timeout, or error (never throws),
+ * allowing Supabase Full-Text Search (FTS) to continue handling retrieval gracefully.
+ */
+export async function generateEmbedding(
+  text: string,
+  taskType?: EmbeddingTaskType
+): Promise<number[] | null> {
+  const { embedding } = await generateEmbeddingDetailed(text, taskType);
+  return embedding;
+}
+
+// ---- Text Generation (Gemini primary -> Groq fallback) ----
+
+interface GeminiPart {
+  text?: string;
+  thought?: boolean;
+  functionCall?: {
+    name: string;
+    args?: Record<string, unknown>;
+  };
+  functionResponse?: {
+    name: string;
+    response: Record<string, unknown>;
+  };
+  thoughtSignature?: string;
+}
+
+interface GeminiContent {
+  role: 'user' | 'model';
+  parts: GeminiPart[];
+}
+
+interface GeminiGenerateResponse {
+  candidates?: Array<{
+    content?: GeminiContent;
+    finishReason?: string;
+  }>;
+  error?: {
+    code?: number;
+    message?: string;
+  };
+}
+
+interface GroqToolCall {
+  id: string;
+  type: 'function';
+  function: {
+    name: string;
+    arguments: string;
+  };
+}
+
+interface GroqMessage {
+  role: 'system' | 'user' | 'assistant' | 'tool';
+  content: string | null;
+  tool_calls?: GroqToolCall[];
+  tool_call_id?: string;
+}
+
+interface GroqChatResponse {
+  choices?: Array<{
+    message?: {
+      role?: string;
+      content?: string | null;
+      tool_calls?: GroqToolCall[];
+    };
+    finish_reason?: string;
+  }>;
+  error?: {
+    message?: string;
+  };
+}
+
+function extractGeminiText(parts: GeminiPart[] | undefined): string {
+  if (!parts || parts.length === 0) return '';
+  return parts
+    .filter((p) => p.thought !== true)
+    .map((p) => (typeof p.text === 'string' ? p.text : ''))
+    .join('')
+    .trim();
+}
+
+function supportsThinkingBudgetZero(model: string): boolean {
+  return /^gemini-(2\.5|3\.|4\.)/i.test(model);
+}
+
+function buildGeminiGenerationConfig(
+  model: string,
+  opts: {
+    temperature?: number;
+    maxOutputTokens?: number;
+    jsonMode?: boolean;
+    includeThinkingBudget?: boolean;
+  }
+): Record<string, unknown> {
+  const config: Record<string, unknown> = {
+    temperature: opts.temperature ?? 0.2,
+    maxOutputTokens: opts.maxOutputTokens ?? 1200,
+  };
+  if (opts.jsonMode) {
+    config.responseMimeType = 'application/json';
+  }
+  if (opts.includeThinkingBudget !== false && supportsThinkingBudgetZero(model)) {
+    config.thinkingConfig = { thinkingBudget: 0 };
+  }
+  return config;
+}
+
+/**
+ * Normalizes chat history + user prompt into strictly alternating Gemini `contents`
+ * starting with `user` (drops leading assistant turns and merges consecutive same-role turns).
+ * When `foldSystemPrompt` is provided (for `gemma-*` models), folds it into the first user turn.
+ */
+function buildNormalizedGeminiContents(
+  history: ChatHistoryMessage[] | undefined,
+  userPrompt: string,
+  foldSystemPrompt?: string
+): GeminiContent[] {
+  const normalized: GeminiContent[] = [];
+
+  if (history && history.length > 0) {
+    for (const msg of history) {
+      const role: 'user' | 'model' = msg.role === 'assistant' ? 'model' : 'user';
+      if (normalized.length === 0 && role === 'model') {
+        continue;
+      }
+      const prev = normalized[normalized.length - 1];
+      if (prev && prev.role === role) {
+        prev.parts.push({ text: msg.content });
+      } else {
+        normalized.push({ role, parts: [{ text: msg.content }] });
+      }
+    }
+  }
+
+  const last = normalized[normalized.length - 1];
+  if (last && last.role === 'user') {
+    last.parts.push({ text: userPrompt });
+  } else {
+    normalized.push({ role: 'user', parts: [{ text: userPrompt }] });
+  }
+
+  if (foldSystemPrompt && normalized.length > 0 && normalized[0].role === 'user') {
+    normalized[0].parts.unshift({
+      text: `Instructions:\n${foldSystemPrompt}\n\n---\n`,
+    });
+  }
+
+  return normalized;
+}
+
+function computeAttemptTimeout(defaultMs: number, deadline: number | null): number | null {
+  if (deadline === null) return defaultMs;
+  const remaining = deadline - Date.now();
+  if (remaining < MIN_ATTEMPT_BUDGET_MS) return null;
+  return Math.min(defaultMs, remaining);
+}
+
+async function callGeminiText(
+  geminiKey: string,
+  options: GenerateTextOptions,
+  deadline: number | null
+): Promise<string | null> {
+  const { textModels } = await discoverGeminiModels(geminiKey);
+  const available = textModels.filter((m) => !isModelCoolingDown('gemini', m));
+  const candidates = (available.length > 0 ? available : textModels).slice(0, MAX_MODELS_PER_PROVIDER);
+
+  for (const model of candidates) {
+    const isGemma = model.toLowerCase().startsWith('gemma');
+    const contents = buildNormalizedGeminiContents(
+      options.history,
+      options.userPrompt,
+      isGemma ? options.systemPrompt : undefined
+    );
+
+    const tryCall = async (
+      includeThinkingBudget: boolean,
+      includeJsonMode: boolean
+    ): Promise<{ ok: boolean; status: number; text: string | null }> => {
+      const attemptTimeout = computeAttemptTimeout(GEMINI_TEXT_TIMEOUT_MS, deadline);
+      if (attemptTimeout === null) return { ok: false, status: 408, text: null };
+      const attemptStart = Date.now();
+
+      const body: Record<string, unknown> = {
+        contents,
+        generationConfig: buildGeminiGenerationConfig(model, {
+          temperature: options.temperature,
+          maxOutputTokens: options.maxTokens,
+          jsonMode: includeJsonMode,
+          includeThinkingBudget,
+        }),
+      };
+      if (!isGemma) {
+        body.systemInstruction = { parts: [{ text: options.systemPrompt }] };
+      }
+
+      const response = await fetch(`${GEMINI_BASE_URL}/${model}:generateContent`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': geminiKey,
+        },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(attemptTimeout),
+      });
+
+      if (!response.ok) {
+        if (response.status === 429 || response.status === 503) {
+          markModelCoolingDown('gemini', model);
+        }
+        const errSummary = await readConciseProviderError(response);
+        console.warn(
+          `[Lumi AI] Gemini model ${model} returned HTTP ${response.status} (${errSummary}) in ${Date.now() - attemptStart}ms.`
+        );
+        return { ok: false, status: response.status, text: null };
+      }
+
+      const data = (await response.json()) as GeminiGenerateResponse;
+      const text = extractGeminiText(data.candidates?.[0]?.content?.parts);
+      if (text.length > 0) {
+        console.info(`[Lumi AI] Gemini ${model} answered in ${Date.now() - attemptStart}ms.`);
+      }
+      return { ok: true, status: response.status, text: text.length > 0 ? text : null };
+    };
+
+    try {
+      const wantsThinkingConfig = supportsThinkingBudgetZero(model);
+      const wantsJsonMode = Boolean(options.jsonMode) && !isGemma;
+      let result = await tryCall(wantsThinkingConfig, wantsJsonMode);
+
+      // Compatibility retry on HTTP 400: strip thinkingConfig (and jsonMode if needed) once
+      if (!result.ok && result.status === 400 && (wantsThinkingConfig || wantsJsonMode)) {
+        result = await tryCall(false, false);
+      }
+
+      if (result.ok && result.text) {
+        return result.text;
+      }
+
+      if (result.status === 408) break;
+    } catch (err) {
+      const errName = err instanceof Error ? err.name : 'Error';
+      console.warn(`[Lumi AI] Gemini model ${model} failed (${errName}); trying next.`);
+      continue;
+    }
+  }
+
+  return null;
+}
+
+async function callGroqText(
+  groqKey: string,
+  options: GenerateTextOptions,
+  deadline: number | null
+): Promise<string | null> {
+  const allGroqModels = await discoverGroqModels(groqKey);
+  const availableGroq = allGroqModels.filter((m) => !isModelCoolingDown('groq', m));
+  const chatModels = (availableGroq.length > 0 ? availableGroq : allGroqModels).slice(
+    0,
+    MAX_MODELS_PER_PROVIDER
+  );
+  const messages: GroqMessage[] = [{ role: 'system', content: options.systemPrompt }];
+
+  if (options.history && options.history.length > 0) {
+    for (const msg of options.history) {
+      messages.push({ role: msg.role, content: msg.content });
+    }
+  }
+
+  messages.push({ role: 'user', content: options.userPrompt });
+
+  for (const model of chatModels) {
+    const attemptTimeout = computeAttemptTimeout(GROQ_TEXT_TIMEOUT_MS, deadline);
+    if (attemptTimeout === null) break;
+    const attemptStart = Date.now();
+
+    try {
+      const body: Record<string, unknown> = {
+        model,
+        messages,
+        temperature: options.temperature ?? 0.2,
+        max_tokens: options.maxTokens ?? 1200,
+      };
+      if (options.jsonMode) {
+        body.response_format = { type: 'json_object' };
+      }
+
+      const response = await fetch(GROQ_CHAT_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${groqKey}`,
+        },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(attemptTimeout),
+      });
+
+      if (!response.ok) {
+        if (response.status === 429 || response.status === 503) {
+          markModelCoolingDown('groq', model);
+        }
+        const errSummary = await readConciseProviderError(response);
+        console.warn(
+          `[Lumi AI] Groq model ${model} returned HTTP ${response.status} (${errSummary}) in ${Date.now() - attemptStart}ms.`
+        );
+        if (
+          response.status === 400 ||
+          response.status === 404 ||
+          response.status === 429 ||
+          response.status >= 500
+        ) {
+          continue;
+        }
+        return null;
+      }
+
+      const data = (await response.json()) as GroqChatResponse;
+      const text = data.choices?.[0]?.message?.content?.trim() ?? '';
+      if (text.length > 0) {
+        console.info(`[Lumi AI] Groq ${model} answered in ${Date.now() - attemptStart}ms.`);
+        return text;
+      }
+    } catch (err) {
+      const errName = err instanceof Error ? err.name : 'Error';
+      console.warn(`[Lumi AI] Groq model ${model} failed (${errName}); trying next.`);
+      continue;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Generates text using Gemini (primary, auto-discovered models) with automatic fallback to Groq.
+ * Throws `AiUserFacingError` if neither key is configured or both providers fail.
+ */
+export async function generateText(options: GenerateTextOptions): Promise<GenerateTextResult> {
+  const geminiKey = getGeminiApiKey();
+  const groqKey = getGroqApiKey();
+
+  if (!geminiKey && !groqKey) {
+    throw new AiUserFacingError(
+      'Lumi AI is not configured yet. Ask the project owner to add GEMINI_API_KEY or GROQ_API_KEY.'
+    );
+  }
+
+  const totalBudgetMs =
+    typeof options.timeoutMs === 'number' && options.timeoutMs > 0
+      ? options.timeoutMs
+      : DEFAULT_GENERATE_DEADLINE_MS;
+  const deadline = Date.now() + totalBudgetMs;
+  const preferFast = options.preferFast !== false;
+
+  // Fast path: Groq LPU answers in ~0.5–0.9s; falls back seamlessly to Gemini on rate-limit/error.
+  if (preferFast && groqKey) {
+    const groqDeadline = geminiKey
+      ? Math.min(deadline, Date.now() + Math.max(7_000, Math.floor(totalBudgetMs * 0.5)))
+      : deadline;
+    const groqText = await callGroqText(groqKey, options, groqDeadline);
+    if (groqText) {
+      return { text: groqText, provider: 'groq' };
+    }
+  }
+
+  if (geminiKey) {
+    const geminiDeadline =
+      !preferFast && groqKey
+        ? Math.min(deadline, Date.now() + Math.max(8_000, Math.floor(totalBudgetMs * 0.55)))
+        : deadline;
+    const geminiText = await callGeminiText(geminiKey, options, geminiDeadline);
+    if (geminiText) {
+      return { text: geminiText, provider: 'gemini' };
+    }
+  }
+
+  if (!preferFast && groqKey) {
+    const groqText = await callGroqText(groqKey, options, deadline);
+    if (groqText) {
+      return { text: groqText, provider: 'groq' };
+    }
+  }
+
+  throw new AiUserFacingError(
+    'Lumi AI is temporarily busy due to free-tier rate limits or provider timeout. Please try again in a moment.'
+  );
+}
+
+// ---- Bounded Tool-Calling Loop (Gemini primary -> Groq fallback) ----
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+async function runGeminiToolLoop(
+  geminiKey: string,
+  options: ToolCallingLoopOptions
+): Promise<ToolCallingLoopResult | null> {
+  const maxRounds = Math.min(Math.max(options.maxRounds ?? 4, 1), 6);
+  const toolMap = new Map(options.tools.map((t) => [t.name, t]));
+  const { textModels } = await discoverGeminiModels(geminiKey);
+  // Prefer Gemini models for tool calling (Gemma models generally lack functionCalling)
+  const toolModels = textModels.filter((m) => !m.toLowerCase().startsWith('gemma'));
+  const candidateModels = toolModels.length > 0 ? toolModels : textModels;
+
+  const functionDeclarations = options.tools.map((t) => ({
+    name: t.name,
+    description: t.description,
+    parameters: t.parameters,
+  }));
+
+  for (const model of candidateModels) {
+    const contents: GeminiContent[] = [
+      { role: 'user', parts: [{ text: options.userPrompt }] },
+    ];
+    const toolSteps: string[] = [];
+    let modelFailed = false;
+    let useThinkingBudget = model.startsWith('gemini-2.5-');
+
+    for (let round = 0; round < maxRounds; round++) {
+      let data: GeminiGenerateResponse | null = null;
+      try {
+        const sendTurn = async (includeThinking: boolean) =>
+          fetch(`${GEMINI_BASE_URL}/${model}:generateContent`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': geminiKey,
+            },
+            body: JSON.stringify({
+              systemInstruction: { parts: [{ text: options.systemPrompt }] },
+              contents,
+              tools: [{ functionDeclarations }],
+              generationConfig: buildGeminiGenerationConfig(model, {
+                temperature: options.temperature ?? 0.2,
+                maxOutputTokens: options.maxTokens ?? 2048,
+                includeThinkingBudget: includeThinking,
+              }),
+            }),
+            signal: AbortSignal.timeout(GEMINI_TEXT_TIMEOUT_MS),
+          });
+
+        let response = await sendTurn(useThinkingBudget);
+
+        // Retry once without thinkingConfig on HTTP 400
+        if (!response.ok && response.status === 400 && useThinkingBudget) {
+          useThinkingBudget = false;
+          response = await sendTurn(false);
+        }
+
+        if (!response.ok) {
+          const errSummary = await readConciseProviderError(response);
+          console.warn(
+            `[Lumi AI] Gemini tool loop model ${model} returned HTTP ${response.status} (${errSummary}).`
+          );
+          modelFailed = true;
+          break;
+        }
+
+        data = (await response.json()) as GeminiGenerateResponse;
+      } catch {
+        modelFailed = true;
+        break;
+      }
+
+      const candidateContent = data?.candidates?.[0]?.content;
+      const parts = candidateContent?.parts ?? [];
+      const functionCalls = parts.filter(
+        (p): p is GeminiPart & { functionCall: { name: string; args?: Record<string, unknown> } } =>
+          Boolean(p.functionCall?.name)
+      );
+
+      if (functionCalls.length === 0) {
+        const finalText = extractGeminiText(parts);
+        if (finalText.length > 0) {
+          return { finalText, toolSteps, provider: 'gemini' };
+        }
+        modelFailed = true;
+        break;
+      }
+
+      // Preserve the exact model turn (including any thoughtSignature from Gemini 2.5+)
+      contents.push({
+        role: 'model',
+        parts,
+      });
+
+      const responseParts: GeminiPart[] = [];
+      for (const callPart of functionCalls) {
+        const { name, args } = callPart.functionCall;
+        const tool = toolMap.get(name);
+        if (!tool) {
+          responseParts.push({
+            functionResponse: {
+              name,
+              response: {
+                error: `Unknown tool "${name}". Available tools: ${[...toolMap.keys()].join(', ')}.`,
+              },
+            },
+          });
+          continue;
+        }
+
+        try {
+          const safeArgs = isRecord(args) ? args : {};
+          const { result, stepSummary } = await tool.execute(safeArgs);
+          toolSteps.push(stepSummary);
+          responseParts.push({
+            functionResponse: {
+              name,
+              response: isRecord(result) ? result : { result },
+            },
+          });
+        } catch (err) {
+          const message = err instanceof Error ? err.message : 'Tool execution error.';
+          toolSteps.push(`${name}: recovered from error`);
+          responseParts.push({
+            functionResponse: {
+              name,
+              response: {
+                error: message,
+                hint: 'Check parameter types and retry or finalize with available data.',
+              },
+            },
+          });
+        }
+      }
+
+      contents.push({
+        role: 'user',
+        parts: responseParts,
+      });
+    }
+
+    if (modelFailed) continue;
+
+    // Max tool rounds exhausted — append synthesis instruction onto the SAME last user message
+    // (avoiding consecutive user roles) and disable tool calls via toolConfig mode: NONE
+    try {
+      const synthesisPart: GeminiPart = {
+        text: 'Tool budget reached. Now output ONLY the final JSON object with no extra tool calls.',
+      };
+      const lastTurn = contents[contents.length - 1];
+      if (lastTurn && lastTurn.role === 'user') {
+        lastTurn.parts.push(synthesisPart);
+      } else {
+        contents.push({ role: 'user', parts: [synthesisPart] });
+      }
+
+      const sendFinal = async (includeThinking: boolean, includeJsonMime: boolean) =>
+        fetch(`${GEMINI_BASE_URL}/${model}:generateContent`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': geminiKey,
+          },
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: options.systemPrompt }] },
+            contents,
+            tools: [{ functionDeclarations }],
+            toolConfig: {
+              functionCallingConfig: { mode: 'NONE' },
+            },
+            generationConfig: buildGeminiGenerationConfig(model, {
+              temperature: options.temperature ?? 0.2,
+              maxOutputTokens: options.maxTokens ?? 2048,
+              jsonMode: includeJsonMime,
+              includeThinkingBudget: includeThinking,
+            }),
+          }),
+          signal: AbortSignal.timeout(GEMINI_TEXT_TIMEOUT_MS),
+        });
+
+      let finalResponse = await sendFinal(useThinkingBudget, true);
+      if (!finalResponse.ok && finalResponse.status === 400) {
+        finalResponse = await sendFinal(false, false);
+      }
+
+      if (!finalResponse.ok) {
+        const errSummary = await readConciseProviderError(finalResponse);
+        console.warn(
+          `[Lumi AI] Gemini tool synthesis model ${model} returned HTTP ${finalResponse.status} (${errSummary}).`
+        );
+        continue;
+      }
+
+      const finalData = (await finalResponse.json()) as GeminiGenerateResponse;
+      const finalText = extractGeminiText(finalData.candidates?.[0]?.content?.parts);
+      if (finalText.length > 0) {
+        return { finalText, toolSteps, provider: 'gemini' };
+      }
+    } catch {
+      continue;
+    }
+  }
+
+  return null;
+}
+
+async function runGroqToolLoop(
+  groqKey: string,
+  options: ToolCallingLoopOptions
+): Promise<ToolCallingLoopResult | null> {
+  const maxRounds = Math.min(Math.max(options.maxRounds ?? 4, 1), 6);
+  const toolMap = new Map(options.tools.map((t) => [t.name, t]));
+  const chatModels = await discoverGroqModels(groqKey);
+
+  const groqTools = options.tools.map((t) => ({
+    type: 'function' as const,
+    function: {
+      name: t.name,
+      description: t.description,
+      parameters: t.parameters,
+    },
+  }));
+
+  for (const model of chatModels) {
+    const messages: GroqMessage[] = [
+      { role: 'system', content: options.systemPrompt },
+      { role: 'user', content: options.userPrompt },
+    ];
+    const toolSteps: string[] = [];
+    let modelFailed = false;
+
+    for (let round = 0; round < maxRounds; round++) {
+      let data: GroqChatResponse;
+      try {
+        const response = await fetch(GROQ_CHAT_URL, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${groqKey}`,
+          },
+          body: JSON.stringify({
+            model,
+            messages,
+            tools: groqTools,
+            tool_choice: 'auto',
+            temperature: options.temperature ?? 0.2,
+            max_tokens: options.maxTokens ?? 2048,
+          }),
+          signal: AbortSignal.timeout(GROQ_TEXT_TIMEOUT_MS),
+        });
+
+        if (!response.ok) {
+          const errSummary = await readConciseProviderError(response);
+          console.warn(
+            `[Lumi AI] Groq tool loop model ${model} returned HTTP ${response.status} (${errSummary}).`
+          );
+          modelFailed = true;
+          break;
+        }
+
+        data = (await response.json()) as GroqChatResponse;
+      } catch {
+        modelFailed = true;
+        break;
+      }
+
+      const assistantMsg = data.choices?.[0]?.message;
+      const toolCalls = assistantMsg?.tool_calls ?? [];
+
+      if (toolCalls.length === 0) {
+        const finalText = assistantMsg?.content?.trim() ?? '';
+        if (finalText.length > 0) {
+          return { finalText, toolSteps, provider: 'groq' };
+        }
+        modelFailed = true;
+        break;
+      }
+
+      messages.push({
+        role: 'assistant',
+        content: assistantMsg?.content ?? null,
+        tool_calls: toolCalls,
+      });
+
+      for (const tc of toolCalls) {
+        const name = tc.function.name;
+        const tool = toolMap.get(name);
+        if (!tool) {
+          messages.push({
+            role: 'tool',
+            tool_call_id: tc.id,
+            content: JSON.stringify({
+              error: `Unknown tool "${name}". Available tools: ${[...toolMap.keys()].join(', ')}.`,
+            }),
+          });
+          continue;
+        }
+
+        let parsedArgs: Record<string, unknown> = {};
+        try {
+          const raw = tc.function.arguments ? JSON.parse(tc.function.arguments) : {};
+          parsedArgs = isRecord(raw) ? raw : {};
+        } catch {
+          messages.push({
+            role: 'tool',
+            tool_call_id: tc.id,
+            content: JSON.stringify({
+              error: 'Invalid JSON in tool arguments.',
+              hint: 'Provide a valid JSON object matching the tool parameter schema.',
+            }),
+          });
+          continue;
+        }
+
+        try {
+          const { result, stepSummary } = await tool.execute(parsedArgs);
+          toolSteps.push(stepSummary);
+          messages.push({
+            role: 'tool',
+            tool_call_id: tc.id,
+            content: JSON.stringify(result),
+          });
+        } catch (err) {
+          const message = err instanceof Error ? err.message : 'Tool execution error.';
+          toolSteps.push(`${name}: recovered from error`);
+          messages.push({
+            role: 'tool',
+            tool_call_id: tc.id,
+            content: JSON.stringify({
+              error: message,
+              hint: 'Adjust arguments and retry or finalize with available data.',
+            }),
+          });
+        }
+      }
+    }
+
+    if (modelFailed) continue;
+
+    // Max tool rounds reached — force one final JSON synthesis turn with tools declared & tool_choice: none
+    try {
+      messages.push({
+        role: 'user',
+        content: 'Tool budget reached. Now output ONLY the final JSON object with no extra tool calls.',
+      });
+
+      const finalResponse = await fetch(GROQ_CHAT_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${groqKey}`,
+        },
+        body: JSON.stringify({
+          model,
+          messages,
+          tools: groqTools,
+          tool_choice: 'none',
+          temperature: options.temperature ?? 0.2,
+          max_tokens: options.maxTokens ?? 2048,
+          response_format: { type: 'json_object' },
+        }),
+        signal: AbortSignal.timeout(GROQ_TEXT_TIMEOUT_MS),
+      });
+
+      if (!finalResponse.ok) {
+        const errSummary = await readConciseProviderError(finalResponse);
+        console.warn(
+          `[Lumi AI] Groq tool synthesis model ${model} returned HTTP ${finalResponse.status} (${errSummary}).`
+        );
+        continue;
+      }
+
+      const finalData = (await finalResponse.json()) as GroqChatResponse;
+      const finalText = finalData.choices?.[0]?.message?.content?.trim() ?? '';
+      if (finalText.length > 0) {
+        return { finalText, toolSteps, provider: 'groq' };
+      }
+    } catch {
+      continue;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Executes a bounded tool-calling loop (max 4 rounds by default) using auto-discovered Gemini
+ * functionDeclarations with automatic fallback to auto-discovered Groq tool calling.
+ */
+export async function runToolCallingLoop(
+  options: ToolCallingLoopOptions
+): Promise<ToolCallingLoopResult> {
+  const geminiKey = getGeminiApiKey();
+  const groqKey = getGroqApiKey();
+
+  if (!geminiKey && !groqKey) {
+    throw new AiUserFacingError(
+      'Lumi AI is not configured yet. Ask the project owner to add GEMINI_API_KEY or GROQ_API_KEY.'
+    );
+  }
+
+  if (geminiKey) {
+    const geminiResult = await runGeminiToolLoop(geminiKey, options);
+    if (geminiResult) return geminiResult;
+  }
+
+  if (groqKey) {
+    const groqResult = await runGroqToolLoop(groqKey, options);
+    if (groqResult) return groqResult;
+  }
+
+  throw new AiUserFacingError(
+    'Lumi AI planner is temporarily unavailable (rate limit or timeout). Please try again in a moment.'
+  );
+}

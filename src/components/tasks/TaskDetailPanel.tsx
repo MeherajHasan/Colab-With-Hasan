@@ -15,8 +15,11 @@ import {
   CornerDownRight,
   Link2,
   Unlink2,
+  Sparkles,
 } from 'lucide-react';
 import { ConfirmDialog, CollaboratorBadge, FormattedText, RichTextarea, FloatingInput, BorderTrace } from '@/components/ui';
+import { LumiAvatar } from '@/components/ai/LumiAvatar';
+import { CatchUpModal } from '@/components/ai/CatchUpModal';
 import {
   toggleTaskStatus,
   editTask,
@@ -92,6 +95,7 @@ export function TaskDetailPanel({
   const [togglingMemberId, setTogglingMemberId] = useState<string | null>(null);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [showResetConfirm, setShowResetConfirm] = useState(false);
+  const [showTaskSummary, setShowTaskSummary] = useState(false);
   const router = useRouter();
 
   useEffect(() => {
@@ -383,21 +387,32 @@ export function TaskDetailPanel({
           transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
         >
           {/* Header */}
-          <div className="flex items-center justify-between px-5 py-4 border-b border-hairline bg-paper/60">
+          <div className="flex items-center justify-between gap-2 px-5 py-4 border-b border-hairline bg-paper/60">
             <div className="flex items-center gap-2 min-w-0">
               <span aria-hidden="true" className="w-1.5 h-1.5 bg-signal shrink-0" />
               <h2 className="font-display text-base font-semibold text-ink truncate">
                 Task detail
               </h2>
             </div>
-            <button
-              type="button"
-              className="btn btn-icon btn-ghost"
-              onClick={onClose}
-              aria-label="Close panel"
-            >
-              <X size={18} />
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                onClick={() => setShowTaskSummary(true)}
+                title="Summarize this task and its discussion with Lumi"
+              >
+                <LumiAvatar size="xs" />
+                <span>Summarize</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-icon btn-ghost"
+                onClick={onClose}
+                aria-label="Close panel"
+              >
+                <X size={18} />
+              </button>
+            </div>
           </div>
 
           {/* Scrollable content */}
@@ -832,35 +847,45 @@ export function TaskDetailPanel({
 
               {/* Comment input */}
               {canComment ? (
-                <div className="flex items-end gap-2 mt-3">
-                  <div className="outline-trace-box relative flex-1">
-                    <textarea
-                      rows={2}
-                      value={commentText}
-                      onChange={(e) => setCommentText(e.target.value)}
-                      placeholder="Write a comment…"
-                      className="text-sm w-full focus:!border-hairline focus:!shadow-[0_0_18px_-4px_var(--glow-outer)] focus-visible:!outline-none"
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' && !e.shiftKey) {
-                          e.preventDefault();
-                          handleAddComment();
-                        }
-                      }}
-                    />
-                    <BorderTrace />
+                <div className="mt-3">
+                  <div className="flex items-end gap-2">
+                    <div className="outline-trace-box relative flex-1">
+                      <textarea
+                        rows={2}
+                        value={commentText}
+                        onChange={(e) => setCommentText(e.target.value)}
+                        placeholder="Write a comment…"
+                        className="text-sm w-full focus:!border-hairline focus:!shadow-[0_0_18px_-4px_var(--glow-outer)] focus-visible:!outline-none"
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && !e.shiftKey) {
+                            e.preventDefault();
+                            handleAddComment();
+                          }
+                        }}
+                      />
+                      <BorderTrace />
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm shrink-0"
+                      onClick={handleAddComment}
+                      disabled={!commentText.trim() || submittingComment}
+                    >
+                      {submittingComment ? (
+                        <Loader2 size={14} className="animate-spin" />
+                      ) : (
+                        <Send size={14} />
+                      )}
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm shrink-0"
-                    onClick={handleAddComment}
-                    disabled={!commentText.trim() || submittingComment}
-                  >
-                    {submittingComment ? (
-                      <Loader2 size={14} className="animate-spin" />
-                    ) : (
-                      <Send size={14} />
-                    )}
-                  </button>
+                  <p className="mt-1.5 flex items-center gap-1.5 font-serif text-[11px] text-slate">
+                    <Sparkles size={11} className="text-signal shrink-0" aria-hidden="true" />
+                    <span>
+                      Tip: Mention{' '}
+                      <code className="font-display text-[11px] text-signal font-medium">@lumi</code>{' '}
+                      to ask Lumi about this task and its attached files.
+                    </span>
+                  </p>
                 </div>
               ) : (
                 <div className="mt-3 p-3 rounded-[2px] bg-paper border border-hairline font-serif text-xs text-slate text-center leading-relaxed">
@@ -1005,6 +1030,14 @@ export function TaskDetailPanel({
           confirmLabel="Reset"
           variant="warning"
         />
+
+        <CatchUpModal
+          open={showTaskSummary}
+          onClose={() => setShowTaskSummary(false)}
+          projectId={projectId}
+          taskId={task.id}
+          taskTitle={currentTitle}
+        />
       </div>
     </AnimatePresence>
   );
@@ -1057,6 +1090,7 @@ function CommentItem({
 }: CommentItemProps) {
   const isEditing = editingCommentId === comment.id;
   const isReplying = replyingToId === comment.id;
+  const isAi = Boolean(comment.is_ai);
   const canModify = isOwner || comment.user_id === currentUser.id;
 
   // Direct replies to this comment
@@ -1067,20 +1101,33 @@ function CommentItem({
   return (
     <div
       className={`rounded-[var(--radius)] transition-colors ${
-        depth === 0 ? 'bg-bg-primary p-3' : 'bg-bg-elevated/40 p-2.5'
+        isAi
+          ? `border-l-2 border-l-signal/60 bg-signal-dim/20 ${depth === 0 ? 'p-3' : 'p-2.5'}`
+          : depth === 0
+            ? 'bg-bg-primary p-3'
+            : 'bg-bg-elevated/40 p-2.5'
       }`}
     >
       {/* Header */}
       <div className="flex items-center justify-between mb-1.5">
         <div className="flex items-center gap-2 min-w-0">
-          <CollaboratorBadge
-            name={comment.profile?.display_name || '?'}
-            src={comment.profile?.avatar_url}
-            size="sm"
-          />
+          {isAi ? (
+            <LumiAvatar size="sm" />
+          ) : (
+            <CollaboratorBadge
+              name={comment.profile?.display_name || '?'}
+              src={comment.profile?.avatar_url}
+              size="sm"
+            />
+          )}
           <span className="text-sm font-medium text-text-primary truncate">
-            {comment.profile?.display_name || 'Unknown'}
+            {isAi ? 'Lumi' : comment.profile?.display_name || 'Unknown'}
           </span>
+          {isAi && (
+            <span className="inline-flex items-center px-1.5 py-0.5 rounded-[2px] font-display text-[10px] font-semibold bg-signal-dim text-signal border border-signal/30 shrink-0">
+              AI
+            </span>
+          )}
           <span className="text-xs text-text-muted flex-shrink-0">
             {new Date(comment.created_at).toLocaleDateString('en-US', {
               month: 'short',
@@ -1088,7 +1135,7 @@ function CommentItem({
               hour: 'numeric',
               minute: '2-digit',
             })}
-            {comment.updated_at && comment.updated_at !== comment.created_at && (
+            {!isAi && comment.updated_at && comment.updated_at !== comment.created_at && (
               <span className="ml-1 text-[10px] text-text-muted">(edited)</span>
             )}
           </span>
@@ -1122,17 +1169,19 @@ function CommentItem({
 
           {canModify && (
             <>
-              <button
-                type="button"
-                title="Edit comment"
-                onClick={() => {
-                  setEditingCommentId(comment.id);
-                  setEditCommentText(comment.body);
-                }}
-                className="p-1 text-text-muted hover:text-text-primary rounded transition-colors"
-              >
-                <Edit3 size={13} />
-              </button>
+              {!isAi && (
+                <button
+                  type="button"
+                  title="Edit comment"
+                  onClick={() => {
+                    setEditingCommentId(comment.id);
+                    setEditCommentText(comment.body);
+                  }}
+                  className="p-1 text-text-muted hover:text-text-primary rounded transition-colors"
+                >
+                  <Edit3 size={13} />
+                </button>
+              )}
               <button
                 type="button"
                 title="Delete comment"
@@ -1147,7 +1196,7 @@ function CommentItem({
       </div>
 
       {/* Body or Edit Box */}
-      {isEditing ? (
+      {isEditing && !isAi ? (
         <div className="pl-7 pt-1 space-y-2">
           <textarea
             rows={2}
@@ -1186,7 +1235,10 @@ function CommentItem({
           <div className="flex items-center gap-1.5 text-xs text-text-muted">
             <CornerDownRight size={12} className="text-accent" />
             <span>
-              Replying to <span className="font-medium text-text-primary">@{comment.profile?.display_name || 'user'}</span>
+              Replying to{' '}
+              <span className="font-medium text-text-primary">
+                @{isAi ? 'Lumi' : comment.profile?.display_name || 'user'}
+              </span>
             </span>
           </div>
           <textarea
@@ -1227,9 +1279,15 @@ function CommentItem({
         </div>
       )}
 
-      {/* Nested Replies (unlimited recursive depth) */}
+      {/* Nested Replies (cap visual indentation at depth >= 2 while preserving nesting) */}
       {childReplies.length > 0 && (
-        <div className="mt-2.5 ml-3.5 pl-3 border-l-2 border-border/70 space-y-2.5">
+        <div
+          className={
+            depth < 2
+              ? 'mt-2.5 ml-3.5 pl-3 border-l-2 border-border/70 space-y-2.5'
+              : 'mt-2.5 space-y-2.5'
+          }
+        >
           {childReplies.map((reply) => (
             <CommentItem
               key={reply.id}

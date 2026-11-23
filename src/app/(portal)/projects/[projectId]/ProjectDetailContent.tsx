@@ -12,6 +12,7 @@ import {
   ChevronRight,
   ListChecks,
   History,
+  Sparkles,
 } from 'lucide-react';
 import {
   StatusBadge,
@@ -21,6 +22,9 @@ import {
   ConfirmDialog,
   FormattedText,
 } from '@/components/ui';
+import { LumiAvatar } from '@/components/ai/LumiAvatar';
+import { AskLumiDrawer } from '@/components/ai/AskLumiDrawer';
+import { CatchUpModal } from '@/components/ai/CatchUpModal';
 import { PageTransition } from '@/components/layout/PageTransition';
 import { TaskList } from '@/components/tasks/TaskList';
 import { DynamicTaskBuilder } from '@/components/tasks/DynamicTaskBuilder';
@@ -72,6 +76,8 @@ export function ProjectDetailContent({
   const [showArchiveConfirm, setShowArchiveConfirm] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [removingMember, setRemovingMember] = useState<Profile | null>(null);
+  const [showAskLumi, setShowAskLumi] = useState(false);
+  const [showCatchUp, setShowCatchUp] = useState(false);
   // Tasks list or the project's activity history
   const [view, setView] = useState<'tasks' | 'activity'>('tasks');
   const router = useRouter();
@@ -838,19 +844,41 @@ export function ProjectDetailContent({
             );
           })}
         </div>
-        {isProjectMember && (
-          <button
-            type="button"
-            className="btn btn-primary btn-sm min-h-[38px]"
-            onClick={() => {
-              setSelectedAssigneeForBuilder(isOwner ? null : currentUser.id);
-              setShowTaskBuilder(true);
-            }}
-          >
-            <Plus size={14} />
-            <span>{isOwner ? 'Add tasks' : 'Add task'}</span>
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {isProjectMember && (
+            <>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm min-h-[38px]"
+                onClick={() => setShowCatchUp(true)}
+                title="Get a quick Lumi AI briefing of progress, blockers, and recent updates"
+              >
+                <Sparkles size={14} className="text-signal" />
+                <span>Catch me up</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm min-h-[38px]"
+                onClick={() => setShowAskLumi(true)}
+                title="Ask Lumi questions grounded in this project's tasks, comments, and files"
+              >
+                <LumiAvatar size="xs" />
+                <span>Ask Lumi</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm min-h-[38px]"
+                onClick={() => {
+                  setSelectedAssigneeForBuilder(isOwner ? null : currentUser.id);
+                  setShowTaskBuilder(true);
+                }}
+              >
+                <Plus size={14} />
+                <span>{isOwner ? 'Add tasks' : 'Add task'}</span>
+              </button>
+            </>
+          )}
+        </div>
       </div>
 
       {view === 'activity' ? (
@@ -928,6 +956,7 @@ export function ProjectDetailContent({
           members={members}
           currentUser={currentUser}
           defaultAssigneeId={selectedAssigneeForBuilder || undefined}
+          aiEnabled={project.ai_enabled !== false}
           onClose={() => {
             setShowTaskBuilder(false);
             setSelectedAssigneeForBuilder(null);
@@ -951,6 +980,38 @@ export function ProjectDetailContent({
           allUsers={allUsers}
           onClose={() => setShowAddCollaborator(false)}
         />
+      )}
+
+      {/* Lumi AI Assistant Drawer + Floating Launcher */}
+      {isProjectMember && (
+        <>
+          <AskLumiDrawer
+            key={`lumi-project-${project.id}-${currentUser.id}`}
+            userId={currentUser.id}
+            projectId={project.id}
+            projectName={project.name}
+            initialAiEnabled={project.ai_enabled ?? true}
+            isOwner={isOwner}
+            open={showAskLumi}
+            onOpenChange={setShowAskLumi}
+            showFloatingLauncher={!selectedTask}
+            onSelectTask={(taskId) => {
+              const found = taskList.find((t) => t.id === taskId);
+              if (found) setSelectedTask(found);
+            }}
+          />
+
+          <CatchUpModal
+            open={showCatchUp}
+            onClose={() => setShowCatchUp(false)}
+            projectId={project.id}
+            projectName={project.name}
+            onSelectTask={(taskId) => {
+              const found = taskList.find((t) => t.id === taskId);
+              if (found) setSelectedTask(found);
+            }}
+          />
+        </>
       )}
 
       {/* Confirm Dialogs */}
