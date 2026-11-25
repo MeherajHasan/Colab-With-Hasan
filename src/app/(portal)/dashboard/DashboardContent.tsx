@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { motion } from 'framer-motion';
 import { createClient } from '@/lib/supabase/client';
@@ -9,6 +9,11 @@ import { Plus, UserPlus, SlidersHorizontal } from 'lucide-react';
 import { CollaboratorBadge, PageHeader, type StatCardItem } from '@/components/ui';
 import { LumiAvatar } from '@/components/ai/LumiAvatar';
 import { AskLumiDrawer } from '@/components/ai/AskLumiDrawer';
+import {
+  LumiIntroModal,
+  hasSeenLumiIntroThisVisit,
+  markLumiIntroSeenThisVisit,
+} from '@/components/ai/LumiIntroModal';
 import { PageTransition } from '@/components/layout/PageTransition';
 import { ProjectCard } from '@/components/dashboard/ProjectCard';
 import { AddUserModal } from '@/components/modals/AddUserModal';
@@ -83,7 +88,29 @@ export function DashboardContent({
   const [showAddUser, setShowAddUser] = useState(false);
   const [showCreateProject, setShowCreateProject] = useState(false);
   const [showAskLumi, setShowAskLumi] = useState(false);
+  const [showLumiIntro, setShowLumiIntro] = useState(false);
+  const [introChecked, setIntroChecked] = useState(false);
+  const hasActiveOverlayRef = useRef(false);
   const router = useRouter();
+
+  useEffect(() => {
+    hasActiveOverlayRef.current = showAddUser || showCreateProject || showAskLumi;
+  }, [showAddUser, showCreateProject, showAskLumi]);
+
+  // Show the centered Lumi welcome spotlight once per website visit on /dashboard.
+  // Deferring the check into requestAnimationFrame keeps SSR hydration clean,
+  // avoids a 1-frame FAB flicker before deciding, and survives React 19 Strict Mode
+  // double-mount without skipping the first visit.
+  useEffect(() => {
+    const raf = window.requestAnimationFrame(() => {
+      setIntroChecked(true);
+      if (!hasSeenLumiIntroThisVisit(profile.id) && !hasActiveOverlayRef.current) {
+        markLumiIntroSeenThisVisit(profile.id);
+        setShowLumiIntro(true);
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [profile.id]);
 
   // Live dashboard: when anyone changes a project, its members, or its tasks, refresh the
   // project list and progress bars. Bursts of changes are combined into a single refresh.
@@ -256,7 +283,8 @@ export function DashboardContent({
   ];
 
   return (
-    <PageTransition className="mx-auto max-w-7xl px-4 sm:px-6 xl:px-10 py-8 sm:py-10">
+    <>
+      <PageTransition className="mx-auto max-w-7xl px-4 sm:px-6 xl:px-10 py-8 sm:py-10">
       <PageHeader
         sectionLabel={profile.is_owner ? 'Research workspace' : 'Collaborator workspace'}
         title={profile.is_owner ? 'Research Projects' : 'My Assigned Projects'}
@@ -480,7 +508,9 @@ export function DashboardContent({
         </section>
       )}
 
-      {/* Modals */}
+      </PageTransition>
+
+      {/* Viewport Overlays (mounted outside PageTransition transform/opacity context) */}
       {showAddUser && (
         <AddUserModal onClose={() => setShowAddUser(false)} />
       )}
@@ -491,6 +521,14 @@ export function DashboardContent({
         />
       )}
 
+      {/* Centered Lumi Welcome Spotlight (once per website visit) */}
+      <LumiIntroModal
+        open={showLumiIntro}
+        isOwner={profile.is_owner}
+        onClose={() => setShowLumiIntro(false)}
+        onOpenLumi={() => setShowAskLumi(true)}
+      />
+
       {/* Workspace Lumi AI Assistant Drawer + Floating Launcher */}
       <AskLumiDrawer
         key={`lumi-workspace-${profile.id}`}
@@ -499,7 +537,9 @@ export function DashboardContent({
         open={showAskLumi}
         onOpenChange={setShowAskLumi}
         isOwner={profile.is_owner}
-        showFloatingLauncher={!showAddUser && !showCreateProject}
+        showFloatingLauncher={
+          introChecked && !showAddUser && !showCreateProject && !showLumiIntro
+        }
         onNavigateCitation={(citation) => {
           if (citation.project_id) {
             const url = citation.task_id
@@ -509,6 +549,6 @@ export function DashboardContent({
           }
         }}
       />
-    </PageTransition>
+    </>
   );
 }

@@ -247,20 +247,22 @@ export function Navbar({ user, unreadCount = 0 }: NavbarProps) {
 
               {/* Mobile / Tablet (<lg) drawer trigger */}
               {user && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    setOpenForPath((p) => (p === pathname ? null : pathname))
-                  }
-                  aria-expanded={mobileOpen}
-                  aria-controls="mobile-nav-drawer"
-                  aria-label={
-                    mobileOpen ? 'Close navigation menu' : 'Open navigation menu'
-                  }
-                  className="lg:hidden btn btn-icon btn-ghost text-ink min-h-[42px] min-w-[42px]"
-                >
-                  {mobileOpen ? <X size={20} /> : <Menu size={20} />}
-                </button>
+                <div className="lg:hidden">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setOpenForPath((p) => (p === pathname ? null : pathname))
+                    }
+                    aria-expanded={mobileOpen}
+                    aria-controls="mobile-nav-drawer"
+                    aria-label={
+                      mobileOpen ? 'Close navigation menu' : 'Open navigation menu'
+                    }
+                    className="btn btn-icon btn-ghost text-ink min-h-[42px] min-w-[42px]"
+                  >
+                    {mobileOpen ? <X size={20} /> : <Menu size={20} />}
+                  </button>
+                </div>
               )}
             </div>
           </div>
