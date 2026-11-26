@@ -34,19 +34,19 @@ export function ConfirmDialog({
 }: ConfirmDialogProps) {
   const handleKeyDown = useCallback(
     (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape' && !loading) onClose();
     },
-    [onClose]
+    [onClose, loading]
   );
 
   useEffect(() => {
-    if (open) {
-      document.addEventListener('keydown', handleKeyDown);
-      document.body.style.overflow = 'hidden';
-    }
+    if (!open) return;
+    const prevOverflow = document.body.style.overflow;
+    document.addEventListener('keydown', handleKeyDown);
+    document.body.style.overflow = 'hidden';
     return () => {
       document.removeEventListener('keydown', handleKeyDown);
-      document.body.style.overflow = '';
+      document.body.style.overflow = prevOverflow;
     };
   }, [open, handleKeyDown]);
 
@@ -75,7 +75,9 @@ export function ConfirmDialog({
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.15 }}
-            onClick={onClose}
+            onClick={() => {
+              if (!loading) onClose();
+            }}
           />
 
           <motion.div
@@ -92,6 +94,7 @@ export function ConfirmDialog({
               type="button"
               className="absolute top-3.5 right-3.5 btn btn-icon btn-ghost"
               onClick={onClose}
+              disabled={loading}
               aria-label="Close dialog"
             >
               <X size={16} />

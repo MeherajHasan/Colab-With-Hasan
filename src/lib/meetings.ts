@@ -6,6 +6,44 @@ export type MeetingPhase = 'ongoing' | 'upcoming' | 'previous';
 export const MEETING_TIMEZONE = 'Asia/Dhaka';
 export const DHAKA_OFFSET_MS = 6 * 60 * 60 * 1000;
 export const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+// Daily cron runs at 03:00 UTC (09:00 BST) with up to ~60m Vercel Hobby jitter; add 75m buffer.
+export const DAILY_CRON_UTC_HOUR = 3;
+export const DAILY_CRON_JITTER_BUFFER_MS = 75 * 60 * 1000;
+
+/**
+ * Determines whether a meeting should trigger an immediate reminder email upon creation/update
+ * rather than waiting for the daily 09:00 BST (03:00 UTC) reminder cron.
+ *
+ * Returns `true` when the meeting has not yet ended AND either:
+ * 1. It starts within 24 hours (`startMs - nowMs <= ONE_DAY_MS`), OR
+ * 2. It starts before the next daily 03:00 UTC cron run + 75m jitter buffer (closing the
+ *    ~24h–25h blind spot right after today's cron run).
+ */
+export function shouldSendImmediateMeetingEmail(
+  startMs: number,
+  endMs: number,
+  nowMs = Date.now()
+): boolean {
+  if (Number.isNaN(startMs) || Number.isNaN(endMs)) return false;
+  if (endMs <= nowMs) return false;
+  if (startMs - nowMs <= ONE_DAY_MS) return true;
+
+  const nowDate = new Date(nowMs);
+  let nextCronUtcMs = Date.UTC(
+    nowDate.getUTCFullYear(),
+    nowDate.getUTCMonth(),
+    nowDate.getUTCDate(),
+    DAILY_CRON_UTC_HOUR,
+    0,
+    0,
+    0
+  );
+  if (nextCronUtcMs <= nowMs) {
+    nextCronUtcMs += ONE_DAY_MS;
+  }
+
+  return startMs <= nextCronUtcMs + DAILY_CRON_JITTER_BUFFER_MS;
+}
 
 /**
  * Validates and normalizes a Google Meet link strictly to `https://meet.google.com/...`.

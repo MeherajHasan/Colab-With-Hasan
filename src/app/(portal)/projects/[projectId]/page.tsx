@@ -151,7 +151,7 @@ export default async function ProjectDetailPage({
   ]);
 
   const profile = profileRes.data;
-  if (!profile) redirect('/login');
+  if (!profile || profile.is_active === false) redirect('/login?deactivated=true');
 
   const project = projectRes.data;
   // Clean "not found" for unauthorized access — don't leak that the project exists

@@ -16,11 +16,11 @@ import {
 } from 'lucide-react';
 import { createMeeting, updateMeeting } from '@/app/actions/meetings';
 import {
-  ONE_DAY_MS,
   dhakaDateTimeToUtcIso,
   formatMeetingDateTimeDhaka,
   getDefaultDhakaParts,
   normalizeGoogleMeetUrl,
+  shouldSendImmediateMeetingEmail,
   utcIsoToDhakaParts,
 } from '@/lib/meetings';
 import type { ProjectMeeting } from '@/lib/types';
@@ -149,7 +149,7 @@ export function MeetingModal({
     if (endMs <= nowMs) {
       return 'past' as const;
     }
-    if (startMs - nowMs <= ONE_DAY_MS) {
+    if (shouldSendImmediateMeetingEmail(startMs, endMs, nowMs)) {
       return 'immediate' as const;
     }
     return 'scheduled' as const;

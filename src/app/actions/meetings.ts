@@ -13,7 +13,7 @@ import {
   normalizeGoogleMeetUrl,
   dhakaDateTimeToUtcIso,
   formatMeetingDateTimeDhaka,
-  ONE_DAY_MS,
+  shouldSendImmediateMeetingEmail,
 } from '@/lib/meetings';
 import type { ProjectMeeting } from '@/lib/types';
 
@@ -287,6 +287,121 @@ async function sendMeetingEmailsToRecipients(params: {
   }
 }
 
+/**
+ * When a project's permanent Google Meet link changes, notifies active collaborators + owner
+ * in-app (when `sendInAppLinkNotice` is true) and immediately emails them with the new link
+ * for any ongoing or soon-starting (`shouldSendImmediateMeetingEmail`) meetings — atomically
+ * stamping `reminder_sent_at` where null so the daily cron does not send a duplicate email.
+ */
+async function notifyImmediateMeetingsForLinkChange(params: {
+  bgAdmin: ReturnType<typeof createAdminClient>;
+  projectId: string;
+  projectName: string;
+  ownerId: string;
+  meetingLink: string;
+  excludeMeetingId?: string;
+  sendInAppLinkNotice: boolean;
+  existingRecipients?: MeetingRecipient[];
+}): Promise<void> {
+  const nowMs = Date.now();
+  const lookbackIso = new Date(nowMs - 12 * 60 * 60 * 1000).toISOString();
+
+  const { data: candidateRows, error: upcomingErr } = await params.bgAdmin
+    .from('project_meetings')
+    .select('id, topic, notes, starts_at, duration_minutes, reminder_sent_at')
+    .eq('project_id', params.projectId)
+    .gt('starts_at', lookbackIso)
+    .order('starts_at', { ascending: true })
+    .limit(100);
+
+  if (upcomingErr) {
+    if (!isMissingMeetingsSchema(upcomingErr)) {
+      console.error('meetings: active meetings check failed on link update:', upcomingErr);
+    }
+    return;
+  }
+
+  type CandidateMeetingRow = {
+    id: string;
+    topic: string;
+    notes: string | null;
+    starts_at: string;
+    duration_minutes: number;
+    reminder_sent_at: string | null;
+  };
+
+  const activeMeetings = ((candidateRows ?? []) as CandidateMeetingRow[]).filter((m) => {
+    const mStart = new Date(m.starts_at).getTime();
+    if (Number.isNaN(mStart)) return false;
+    const mEnd = mStart + Math.max(5, Number(m.duration_minutes) || 60) * 60_000;
+    return mEnd > nowMs;
+  });
+
+  if (activeMeetings.length === 0) return;
+
+  const immediateMeetings = activeMeetings.filter((m) => {
+    if (params.excludeMeetingId && m.id === params.excludeMeetingId) return false;
+    const mStart = new Date(m.starts_at).getTime();
+    const mEnd = mStart + Math.max(5, Number(m.duration_minutes) || 60) * 60_000;
+    return shouldSendImmediateMeetingEmail(mStart, mEnd, nowMs);
+  });
+
+  if (!params.sendInAppLinkNotice && immediateMeetings.length === 0) return;
+
+  const recipients =
+    params.existingRecipients ??
+    (await getActiveProjectRecipients(params.bgAdmin, params.projectId, params.ownerId));
+
+  if (params.sendInAppLinkNotice) {
+    for (const recipient of recipients) {
+      await createInAppNotification({
+        userId: recipient.id,
+        type: 'meeting_updated',
+        title: `Google Meet link updated: ${params.projectName}`,
+        message: `The permanent Google Meet link for ${params.projectName} was updated. Use the new link for ongoing and upcoming meetings.`,
+        projectId: params.projectId,
+        email: false,
+      });
+    }
+  }
+
+  for (const meeting of immediateMeetings) {
+    // Atomically stamp reminder_sent_at if still null so the daily cron will not double-email
+    if (meeting.reminder_sent_at === null) {
+      const { error: claimErr } = await params.bgAdmin
+        .from('project_meetings')
+        .update({ reminder_sent_at: new Date().toISOString() })
+        .eq('id', meeting.id)
+        .is('reminder_sent_at', null);
+
+      if (claimErr) {
+        console.error(
+          'meetings: could not stamp reminder_sent_at on link update:',
+          meeting.id,
+          claimErr
+        );
+      }
+    }
+
+    const { dateLabel, timeRangeLabel } = formatMeetingDateTimeDhaka(
+      meeting.starts_at,
+      meeting.duration_minutes
+    );
+    await sendMeetingEmailsToRecipients({
+      recipients,
+      projectId: params.projectId,
+      projectName: params.projectName,
+      topic: meeting.topic,
+      dateLabel,
+      timeRangeLabel,
+      durationMinutes: meeting.duration_minutes,
+      meetingLink: params.meetingLink,
+      notes: meeting.notes,
+      kind: 'updated_soon',
+    });
+  }
+}
+
 // ---- Server Actions ----
 
 export async function createMeeting(input: {
@@ -326,7 +441,7 @@ export async function createMeeting(input: {
     };
   }
 
-  const isWithin24Hours = endMs > nowMs && startMs - nowMs <= ONE_DAY_MS;
+  const isImmediateEmail = shouldSendImmediateMeetingEmail(startMs, endMs, nowMs);
 
   try {
     const { data: projectData, error: projErr } = await admin
@@ -348,6 +463,7 @@ export async function createMeeting(input: {
 
     // Resolve and validate permanent Google Meet link
     let effectiveLink: string;
+    let linkChanged = false;
     const rawIncomingLink = data.meetingLink?.trim() ?? '';
     if (rawIncomingLink.length > 0) {
       const normalized = normalizeGoogleMeetUrl(rawIncomingLink);
@@ -367,6 +483,7 @@ export async function createMeeting(input: {
           if (isMissingMeetingsSchema(linkUpdateErr)) return { error: MISSING_SCHEMA_ERROR };
           return { error: linkUpdateErr.message };
         }
+        linkChanged = true;
       }
     } else {
       const existingRaw = project.meeting_link?.trim() ?? '';
@@ -390,7 +507,7 @@ export async function createMeeting(input: {
         notes: normalizedNotes,
         starts_at: startsAtIso,
         duration_minutes: data.durationMinutes,
-        reminder_sent_at: isWithin24Hours ? new Date().toISOString() : null,
+        reminder_sent_at: isImmediateEmail ? new Date().toISOString() : null,
         created_by: owner.id,
       })
       .select('*')
@@ -404,45 +521,62 @@ export async function createMeeting(input: {
     const meeting = insertedData as ProjectMeeting;
 
     after(async () => {
-      const { dateLabel, timeRangeLabel, fullLabel } = formatMeetingDateTimeDhaka(
-        meeting.starts_at,
-        meeting.duration_minutes
-      );
+      try {
+        const { dateLabel, timeRangeLabel, fullLabel } = formatMeetingDateTimeDhaka(
+          meeting.starts_at,
+          meeting.duration_minutes
+        );
 
-      await logActivity({
-        projectId: project.id,
-        actorId: owner.id,
-        action: 'meeting_scheduled',
-        summary: `scheduled meeting ${quoteTitle(meeting.topic)} for ${fullLabel}`,
-      });
-
-      const bgAdmin = createAdminClient();
-      const recipients = await getActiveProjectRecipients(bgAdmin, project.id, project.owner_id);
-
-      for (const recipient of recipients) {
-        await createInAppNotification({
-          userId: recipient.id,
-          type: 'meeting_scheduled',
-          title: `Meeting scheduled: ${meeting.topic}`,
-          message: `${dateLabel} · ${timeRangeLabel} (${meeting.duration_minutes} min) — ${project.name}`,
+        await logActivity({
           projectId: project.id,
-          email: false,
+          actorId: owner.id,
+          action: 'meeting_scheduled',
+          summary: `scheduled meeting ${quoteTitle(meeting.topic)} for ${fullLabel}`,
         });
-      }
 
-      if (isWithin24Hours) {
-        await sendMeetingEmailsToRecipients({
-          recipients,
-          projectId: project.id,
-          projectName: project.name,
-          topic: meeting.topic,
-          dateLabel,
-          timeRangeLabel,
-          durationMinutes: meeting.duration_minutes,
-          meetingLink: effectiveLink,
-          notes: meeting.notes,
-          kind: 'scheduled_soon',
-        });
+        const bgAdmin = createAdminClient();
+        const recipients = await getActiveProjectRecipients(bgAdmin, project.id, project.owner_id);
+
+        for (const recipient of recipients) {
+          await createInAppNotification({
+            userId: recipient.id,
+            type: 'meeting_scheduled',
+            title: `Meeting scheduled: ${meeting.topic}`,
+            message: `${dateLabel} · ${timeRangeLabel} (${meeting.duration_minutes} min) — ${project.name}`,
+            projectId: project.id,
+            email: false,
+          });
+        }
+
+        if (isImmediateEmail) {
+          await sendMeetingEmailsToRecipients({
+            recipients,
+            projectId: project.id,
+            projectName: project.name,
+            topic: meeting.topic,
+            dateLabel,
+            timeRangeLabel,
+            durationMinutes: meeting.duration_minutes,
+            meetingLink: effectiveLink,
+            notes: meeting.notes,
+            kind: 'scheduled_soon',
+          });
+        }
+
+        if (linkChanged) {
+          await notifyImmediateMeetingsForLinkChange({
+            bgAdmin,
+            projectId: project.id,
+            projectName: project.name,
+            ownerId: project.owner_id,
+            meetingLink: effectiveLink,
+            excludeMeetingId: meeting.id,
+            sendInAppLinkNotice: false,
+            existingRecipients: recipients,
+          });
+        }
+      } catch (err) {
+        console.error('[meetings] after() failed:', err);
       }
     });
 
@@ -452,7 +586,7 @@ export async function createMeeting(input: {
       success: true,
       meeting,
       meetingLink: effectiveLink,
-      emailSentImmediately: isWithin24Hours,
+      emailSentImmediately: isImmediateEmail,
     };
   } catch (err) {
     console.error('createMeeting failed:', err);
@@ -568,17 +702,16 @@ export async function updateMeeting(input: {
     const notesChanged = (existing.notes ?? null) !== normalizedNotes;
     const meaningfulChange = timeChanged || linkChanged || topicChanged;
 
-    const isMoreThan24HoursAway = startMs - nowMs > ONE_DAY_MS;
-    const isWithin24Hours = endMs > nowMs && startMs - nowMs <= ONE_DAY_MS;
+    const needsImmediateEmail = shouldSendImmediateMeetingEmail(startMs, endMs, nowMs);
 
     let nextReminderSentAt: string | null = existing.reminder_sent_at;
     let emailSentImmediately = false;
 
-    if (isMoreThan24HoursAway) {
-      // Reset so the 1-day-before cron sends the updated reminder
+    if (isStillUpcomingOrOngoing && !needsImmediateEmail) {
+      // Far enough in the future that the daily cron will catch it: reset so cron sends the updated reminder
       nextReminderSentAt = null;
     } else if (
-      isWithin24Hours &&
+      needsImmediateEmail &&
       effectiveLink &&
       (meaningfulChange || notesChanged || !existing.reminder_sent_at)
     ) {
@@ -608,47 +741,68 @@ export async function updateMeeting(input: {
     const meeting = updatedData as ProjectMeeting;
 
     after(async () => {
-      const { dateLabel, timeRangeLabel, fullLabel } = formatMeetingDateTimeDhaka(
-        meeting.starts_at,
-        meeting.duration_minutes
-      );
+      try {
+        const { dateLabel, timeRangeLabel, fullLabel } = formatMeetingDateTimeDhaka(
+          meeting.starts_at,
+          meeting.duration_minutes
+        );
 
-      await logActivity({
-        projectId: project.id,
-        actorId: owner.id,
-        action: 'meeting_updated',
-        summary: `updated meeting ${quoteTitle(meeting.topic)} (${fullLabel})`,
-      });
+        await logActivity({
+          projectId: project.id,
+          actorId: owner.id,
+          action: 'meeting_updated',
+          summary: `updated meeting ${quoteTitle(meeting.topic)} (${fullLabel})`,
+        });
 
-      if (isStillUpcomingOrOngoing && (meaningfulChange || notesChanged || emailSentImmediately)) {
         const bgAdmin = createAdminClient();
-        const recipients = await getActiveProjectRecipients(bgAdmin, project.id, project.owner_id);
+        let recipients: MeetingRecipient[] | undefined;
 
-        for (const recipient of recipients) {
-          await createInAppNotification({
-            userId: recipient.id,
-            type: 'meeting_updated',
-            title: `Meeting updated: ${meeting.topic}`,
-            message: `${dateLabel} · ${timeRangeLabel} (${meeting.duration_minutes} min) — ${project.name}`,
-            projectId: project.id,
-            email: false,
-          });
+        if (isStillUpcomingOrOngoing && (meaningfulChange || notesChanged || emailSentImmediately)) {
+          recipients = await getActiveProjectRecipients(bgAdmin, project.id, project.owner_id);
+
+          for (const recipient of recipients) {
+            await createInAppNotification({
+              userId: recipient.id,
+              type: 'meeting_updated',
+              title: `Meeting updated: ${meeting.topic}`,
+              message: `${dateLabel} · ${timeRangeLabel} (${meeting.duration_minutes} min) — ${project.name}`,
+              projectId: project.id,
+              email: false,
+            });
+          }
+
+          if (emailSentImmediately && effectiveLink) {
+            await sendMeetingEmailsToRecipients({
+              recipients,
+              projectId: project.id,
+              projectName: project.name,
+              topic: meeting.topic,
+              dateLabel,
+              timeRangeLabel,
+              durationMinutes: meeting.duration_minutes,
+              meetingLink: effectiveLink,
+              notes: meeting.notes,
+              kind: 'updated_soon',
+            });
+          }
         }
 
-        if (emailSentImmediately && effectiveLink) {
-          await sendMeetingEmailsToRecipients({
-            recipients,
+        // If the project's permanent Meet link changed while editing this meeting,
+        // immediately notify & email collaborators about any OTHER ongoing/immediate meeting too.
+        if (linkChanged && effectiveLink) {
+          await notifyImmediateMeetingsForLinkChange({
+            bgAdmin,
             projectId: project.id,
             projectName: project.name,
-            topic: meeting.topic,
-            dateLabel,
-            timeRangeLabel,
-            durationMinutes: meeting.duration_minutes,
+            ownerId: project.owner_id,
             meetingLink: effectiveLink,
-            notes: meeting.notes,
-            kind: 'updated_soon',
+            excludeMeetingId: emailSentImmediately ? meeting.id : undefined,
+            sendInAppLinkNotice: false,
+            existingRecipients: recipients,
           });
         }
+      } catch (err) {
+        console.error('[meetings] after() failed:', err);
       }
     });
 
@@ -715,85 +869,26 @@ export async function updateProjectMeetingLink(
     }
 
     after(async () => {
-      await logActivity({
-        projectId: project.id,
-        actorId: owner.id,
-        action: 'project_updated',
-        summary: `updated the Google Meet link for ${quoteTitle(project.name)}`,
-      });
-
-      if (!linkChanged) return;
-
-      const bgAdmin = createAdminClient();
-      const nowMs = Date.now();
-      const lookbackIso = new Date(nowMs - 12 * 60 * 60 * 1000).toISOString();
-
-      const { data: candidateRows, error: upcomingErr } = await bgAdmin
-        .from('project_meetings')
-        .select('id, topic, notes, starts_at, duration_minutes')
-        .eq('project_id', project.id)
-        .gt('starts_at', lookbackIso)
-        .order('starts_at', { ascending: true })
-        .limit(100);
-
-      if (upcomingErr) {
-        if (!isMissingMeetingsSchema(upcomingErr)) {
-          console.error('updateProjectMeetingLink: active meetings check failed:', upcomingErr);
-        }
-        return;
-      }
-
-      const activeMeetings = (
-        (candidateRows ?? []) as Array<{
-          id: string;
-          topic: string;
-          notes: string | null;
-          starts_at: string;
-          duration_minutes: number;
-        }>
-      ).filter((m) => {
-        const mStart = new Date(m.starts_at).getTime();
-        if (Number.isNaN(mStart)) return false;
-        const mEnd = mStart + Math.max(5, Number(m.duration_minutes) || 60) * 60_000;
-        return mEnd > nowMs;
-      });
-
-      if (activeMeetings.length === 0) return;
-
-      const recipients = await getActiveProjectRecipients(bgAdmin, project.id, project.owner_id);
-      for (const recipient of recipients) {
-        await createInAppNotification({
-          userId: recipient.id,
-          type: 'meeting_updated',
-          title: `Google Meet link updated: ${project.name}`,
-          message: `The permanent Google Meet link for ${project.name} was updated. Use the new link for ongoing and upcoming meetings.`,
+      try {
+        await logActivity({
           projectId: project.id,
-          email: false,
+          actorId: owner.id,
+          action: 'project_updated',
+          summary: `updated the Google Meet link for ${quoteTitle(project.name)}`,
         });
-      }
 
-      // Immediately email collaborators if any active meeting is ongoing or starting within 24 hours
-      const immediateMeetings = activeMeetings.filter(
-        (m) => new Date(m.starts_at).getTime() - nowMs <= ONE_DAY_MS
-      );
+        if (!linkChanged) return;
 
-      for (const meeting of immediateMeetings) {
-        const { dateLabel, timeRangeLabel } = formatMeetingDateTimeDhaka(
-          meeting.starts_at,
-          meeting.duration_minutes
-        );
-        await sendMeetingEmailsToRecipients({
-          recipients,
+        await notifyImmediateMeetingsForLinkChange({
+          bgAdmin: createAdminClient(),
           projectId: project.id,
           projectName: project.name,
-          topic: meeting.topic,
-          dateLabel,
-          timeRangeLabel,
-          durationMinutes: meeting.duration_minutes,
+          ownerId: project.owner_id,
           meetingLink: nextLink,
-          notes: meeting.notes,
-          kind: 'updated_soon',
+          sendInAppLinkNotice: true,
         });
+      } catch (err) {
+        console.error('[meetings] after() failed:', err);
       }
     });
 
@@ -858,12 +953,16 @@ export async function deleteMeeting(
     }
 
     after(async () => {
-      await logActivity({
-        projectId: existing.project_id,
-        actorId: owner.id,
-        action: 'meeting_deleted',
-        summary: `removed meeting ${quoteTitle(existing.topic)}`,
-      });
+      try {
+        await logActivity({
+          projectId: existing.project_id,
+          actorId: owner.id,
+          action: 'meeting_deleted',
+          summary: `removed meeting ${quoteTitle(existing.topic)}`,
+        });
+      } catch (err) {
+        console.error('[meetings] after() failed:', err);
+      }
     });
 
     revalidatePath(`/projects/${existing.project_id}`);

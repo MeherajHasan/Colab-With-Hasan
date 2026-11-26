@@ -373,6 +373,9 @@ export async function GET(request: Request) {
             const recipients = (recipientProfiles ?? []) as MeetingRecipient[];
             if (recipients.length === 0) continue;
 
+            // Ensure comfortable remaining execution budget (~1s/recipient) before claiming reminder_sent_at
+            if (Date.now() - started + recipients.length * 1000 >= HARD_DEADLINE_MS) break;
+
             // Atomically claim reminder_sent_at before sending any email so overlapping runs never double-email
             const { data: claimedMeeting, error: claimMeetingErr } = await admin
               .from('project_meetings')

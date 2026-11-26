@@ -47,6 +47,7 @@ export interface MeetingsPanelProps {
     kind: 'success' | 'error';
     message: string;
   } | null;
+  onExternalFeedbackCleared?: () => void;
   onMeetingLinkUpdated: (newLink: string) => void;
   onMeetingSaved: (meeting: ProjectMeeting, newLink?: string) => void;
   onMeetingDeleted: (meetingId: string) => void;
@@ -64,6 +65,7 @@ export function MeetingsPanel({
   isOwner,
   nowMs: propNowMs,
   externalFeedback = null,
+  onExternalFeedbackCleared,
   onMeetingLinkUpdated,
   onMeetingSaved,
   onMeetingDeleted,
@@ -138,7 +140,7 @@ export function MeetingsPanel({
     if (hasExternalClock || localNowMs === null) return;
     const nextBoundary = getNextMeetingBoundaryMs(meetings, localNowMs);
     if (nextBoundary === null) return;
-    const delay = Math.max(150, nextBoundary - localNowMs + 150);
+    const delay = Math.max(150, nextBoundary - Date.now() + 150);
     if (delay > ONE_DAY_MS) return;
     const timeoutId = window.setTimeout(() => {
       setLocalNowMs(Date.now());
@@ -151,9 +153,10 @@ export function MeetingsPanel({
     if (!actionFeedback) return;
     const id = window.setTimeout(() => {
       setActionFeedback(null);
+      onExternalFeedbackCleared?.();
     }, 6000);
     return () => window.clearTimeout(id);
-  }, [actionFeedback]);
+  }, [actionFeedback, onExternalFeedbackCleared]);
 
   // Dynamically partition meetings into ongoing / upcoming / previous
   const { ongoing, upcoming, previous } = useMemo(() => {
@@ -319,7 +322,10 @@ export function MeetingsPanel({
           </div>
           <button
             type="button"
-            onClick={() => setActionFeedback(null)}
+            onClick={() => {
+              setActionFeedback(null);
+              onExternalFeedbackCleared?.();
+            }}
             className="btn btn-icon btn-ghost !min-h-[28px] !min-w-[28px] !p-1 shrink-0"
             aria-label="Dismiss message"
           >
@@ -559,7 +565,11 @@ export function MeetingsPanel({
                             </span>
                           </div>
 
-                          <h4 className="font-display text-base sm:text-lg font-semibold text-ink group-hover:text-signal transition-colors">
+                          <h4
+                            className={`font-display text-base sm:text-lg font-semibold text-ink ${
+                              safeMeetingLink ? 'group-hover:text-signal transition-colors' : ''
+                            }`}
+                          >
                             {meeting.topic}
                           </h4>
 

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { motion } from 'framer-motion';
 import {
   ExternalLink,
@@ -194,13 +194,30 @@ export function ProjectDetailContent({
     if (nowMs === null) return;
     const nextBoundary = getNextMeetingBoundaryMs(meetings, nowMs);
     if (nextBoundary === null) return;
-    const delay = Math.max(150, nextBoundary - nowMs + 150);
+    const delay = Math.max(150, nextBoundary - Date.now() + 150);
     if (delay > ONE_DAY_MS) return;
     const timeoutId = window.setTimeout(() => {
       setNowMs(Date.now());
     }, delay);
     return () => window.clearTimeout(timeoutId);
   }, [meetings, nowMs]);
+
+  const selectView = useCallback((next: 'tasks' | 'meetings' | 'activity') => {
+    setView(next);
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      const currentTab = url.searchParams.get('tab');
+      if (currentTab && currentTab !== next) {
+        url.searchParams.delete('tab');
+        const cleaned = `${url.pathname}${url.search}${url.hash}`;
+        window.history.replaceState(null, '', cleaned);
+      }
+    }
+  }, []);
+
+  const handleClearMeetingFeedback = useCallback(() => {
+    setMeetingFeedback(null);
+  }, []);
 
   const { ongoingMeetings, upcomingMeetings } = useMemo(() => {
     if (nowMs === null) {
@@ -254,10 +271,12 @@ export function ProjectDetailContent({
     if (updatedLink) {
       setMeetingLink(updatedLink);
     }
+    setNowMs(Date.now());
   };
 
   const handleMeetingDeleted = (meetingId: string) => {
     setMeetings((prev) => prev.filter((m) => m.id !== meetingId));
+    setNowMs(Date.now());
   };
 
   const handleUpdateTask = (taskId: string, updates: Partial<Task>) => {
@@ -461,6 +480,7 @@ export function ProjectDetailContent({
                   ? prev.map((m) => (m.id === row.id ? row : m))
                   : [...prev, row];
               });
+              setNowMs(Date.now());
             }
           }
           scheduleProjectRefresh();
@@ -479,6 +499,7 @@ export function ProjectDetailContent({
           if (oldId) {
             setMeetings((prev) => prev.filter((m) => m.id !== oldId));
           }
+          setNowMs(Date.now());
           scheduleProjectRefresh();
         }
       )
@@ -976,7 +997,7 @@ export function ProjectDetailContent({
           ) : (
             <button
               type="button"
-              onClick={() => setView('meetings')}
+              onClick={() => selectView('meetings')}
               aria-label={`View live meeting ${ongoingMeeting.topic}`}
               className="absolute inset-0 z-0 rounded-[2px] w-full h-full cursor-pointer"
             />
@@ -1025,23 +1046,29 @@ export function ProjectDetailContent({
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
-              {safeMeetingLink && (
-                <span className="inline-flex items-center gap-1.5 rounded-[2px] border border-status-published/45 bg-status-published-bg px-3 py-1.5 font-display text-xs font-semibold text-status-published group-hover:bg-[#047857] group-hover:text-white transition-colors">
-                  <Video size={13} />
-                  <span>Join Meet</span>
-                  <ExternalLink size={12} />
+              {safeMeetingLink ? (
+                <>
+                  <span className="inline-flex items-center gap-1.5 rounded-[2px] border border-status-published/45 bg-status-published-bg px-3 py-1.5 font-display text-xs font-semibold text-status-published group-hover:bg-[#047857] group-hover:text-white transition-colors">
+                    <Video size={13} />
+                    <span>Join Meet</span>
+                    <ExternalLink size={12} />
+                  </span>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      selectView('meetings');
+                    }}
+                    className="pointer-events-auto btn btn-secondary btn-xs"
+                  >
+                    <span>View meetings</span>
+                  </button>
+                </>
+              ) : (
+                <span aria-hidden="true" className="btn btn-secondary btn-xs">
+                  <span>View meetings</span>
                 </span>
               )}
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setView('meetings');
-                }}
-                className="pointer-events-auto btn btn-secondary btn-xs"
-              >
-                <span>View meetings</span>
-              </button>
             </div>
           </div>
         </div>
@@ -1052,7 +1079,7 @@ export function ProjectDetailContent({
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <button
               type="button"
-              onClick={() => setView('meetings')}
+              onClick={() => selectView('meetings')}
               className="flex items-start sm:items-center gap-3 min-w-0 flex-1 text-left group cursor-pointer"
             >
               <div className="w-8 h-8 rounded-[2px] border border-signal/30 bg-signal-dim flex items-center justify-center text-signal shrink-0 mt-0.5 sm:mt-0">
@@ -1100,7 +1127,7 @@ export function ProjectDetailContent({
               )}
               <button
                 type="button"
-                onClick={() => setView('meetings')}
+                onClick={() => selectView('meetings')}
                 className="btn btn-ghost btn-xs text-slate hover:text-signal"
               >
                 <span>Meetings</span>
@@ -1197,7 +1224,7 @@ export function ProjectDetailContent({
                 id={`project-tab-${id}`}
                 aria-selected={active}
                 aria-controls={`project-panel-${id}`}
-                onClick={() => setView(id)}
+                onClick={() => selectView(id)}
                 className={`relative inline-flex items-center gap-1.5 rounded-[2px] px-3.5 py-1.5 min-h-[36px] font-display text-xs sm:text-sm font-medium transition-colors cursor-pointer ${
                   active ? 'text-white' : 'text-slate hover:text-ink'
                 }`}
@@ -1216,8 +1243,18 @@ export function ProjectDetailContent({
                     aria-label="Meeting live now"
                     className="relative z-10 flex h-2 w-2 ml-0.5"
                   >
-                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-status-published opacity-75" />
-                    <span className="relative inline-flex rounded-full h-2 w-2 bg-status-published" />
+                    <span
+                      className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${
+                        active ? 'bg-emerald-300' : 'bg-status-published'
+                      }`}
+                    />
+                    <span
+                      className={`relative inline-flex rounded-full h-2 w-2 ${
+                        active
+                          ? 'bg-emerald-300 ring-1 ring-white/80'
+                          : 'bg-status-published'
+                      }`}
+                    />
                   </span>
                 )}
                 {upcomingCount > 0 && (
@@ -1293,6 +1330,7 @@ export function ProjectDetailContent({
             isOwner={isOwner}
             nowMs={nowMs}
             externalFeedback={meetingFeedback}
+            onExternalFeedbackCleared={handleClearMeetingFeedback}
             onMeetingLinkUpdated={(newLink) => setMeetingLink(newLink)}
             onMeetingSaved={handleMeetingSaved}
             onMeetingDeleted={handleMeetingDeleted}
@@ -1372,7 +1410,7 @@ export function ProjectDetailContent({
                 ? `"${saved.topic}" scheduled — reminder email with the Google Meet link sent to all project members.`
                 : `"${saved.topic}" scheduled — members notified and automatic email reminder queued 1 day before.`,
             });
-            setView('meetings');
+            selectView('meetings');
           }}
         />
       )}
