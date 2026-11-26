@@ -14,6 +14,7 @@ import {
   Paperclip,
   ArrowUpRight,
   AlertCircle,
+  Info,
   Sparkles,
   Trash2,
   Database,
@@ -96,12 +97,20 @@ const PROJECT_QUICK_PROMPTS = [
   "What's currently blocking progress?",
   'Summarize recent comments and decisions',
   'Which shared tasks still need sign-off?',
+  'How do I complete tasks, upload files, or join meetings?',
 ] as const;
 
 const WORKSPACE_QUICK_PROMPTS = [
   'What tasks are assigned to me and due soon?',
   'Summarize my projects and any current blockers',
   'List the key documents and files across my projects',
+  'How do I use this portal, upload files, or join meetings?',
+] as const;
+
+const WORKSPACE_PORTAL_ONLY_PROMPTS = [
+  'How do I use this portal?',
+  'How do I upload my profile photo and change my password?',
+  'How do I complete tasks, upload files, or join meetings?',
 ] as const;
 
 const PROVIDER_LABELS: Record<AiProviderName, string> = {
@@ -170,9 +179,8 @@ export function AskLumiDrawer({
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
-  const effectiveAiEnabled = isWorkspace
-    ? workspaceProjectCount === null || workspaceProjectCount > 0
-    : aiEnabled;
+  const effectiveAiEnabled = isWorkspace ? true : aiEnabled;
+  const isWorkspacePortalOnly = isWorkspace && workspaceProjectCount === 0;
 
   // Load AI status when drawer opens (async only — no synchronous setState in effect)
   useEffect(() => {
@@ -184,6 +192,10 @@ export function AskLumiDrawer({
         if (isWorkspace) {
           const status = await getWorkspaceAiStatus();
           if (cancelled) return;
+          if (status.error) {
+            setStatusNotice({ tone: 'warning', text: status.error });
+            return;
+          }
           setWorkspaceProjectCount(status.projectCount);
           setWorkspaceDisabledCount(status.disabledProjectCount);
           setChunkCount(status.chunkCount);
@@ -321,7 +333,7 @@ export function AskLumiDrawer({
 
       const historyPayload = messages.slice(-8).map((m) => ({
         role: m.role,
-        content: m.content,
+        content: m.content.slice(0, 1900),
       }));
 
       setMessages((prev) => [...prev, userMsg]);
@@ -398,7 +410,11 @@ export function AskLumiDrawer({
     onSelectTask(citation.task_id);
   };
 
-  const quickPrompts = isWorkspace ? WORKSPACE_QUICK_PROMPTS : PROJECT_QUICK_PROMPTS;
+  const quickPrompts = isWorkspacePortalOnly
+    ? WORKSPACE_PORTAL_ONLY_PROMPTS
+    : isWorkspace
+      ? WORKSPACE_QUICK_PROMPTS
+      : PROJECT_QUICK_PROMPTS;
 
   return (
     <>
@@ -478,7 +494,7 @@ export function AskLumiDrawer({
                           <span className="badge badge-ongoing font-display tabular-nums text-[10px]">
                             {workspaceProjectCount > 0
                               ? `${workspaceProjectCount} project${workspaceProjectCount === 1 ? '' : 's'}`
-                              : 'No AI-enabled projects'}
+                              : 'Portal Help'}
                           </span>
                         )}
                         {remainingQuota !== null && (
@@ -492,8 +508,8 @@ export function AskLumiDrawer({
                       </div>
                       <p className="font-display text-[11px] text-slate truncate">
                         {isWorkspace
-                          ? 'Workspace Assistant · Your Projects & Docs'
-                          : 'Research Assistant · Free Hybrid RAG'}
+                          ? 'Workspace Assistant · Projects, Docs & Portal Help'
+                          : 'Research Assistant · Project Knowledge & Portal Help'}
                       </p>
                     </div>
                   </div>
@@ -535,10 +551,10 @@ export function AskLumiDrawer({
                     <span className="truncate">
                       {isWorkspace
                         ? workspaceProjectCount === 0
-                          ? 'No AI-enabled projects'
+                          ? 'Portal help guide active'
                           : chunkCount !== null
                             ? `${chunkCount} indexed chunk${chunkCount === 1 ? '' : 's'}${workspaceDisabledCount > 0 ? ` · ${workspaceDisabledCount} paused` : ''}`
-                            : 'All assigned projects'
+                            : 'All assigned projects & portal help'
                         : !aiEnabled
                           ? 'Index paused'
                           : chunkCount !== null
@@ -554,7 +570,7 @@ export function AskLumiDrawer({
                         onClick={handleDeleteChat}
                         disabled={sending}
                         title="Delete this chat and start a new conversation"
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-[2px] font-display text-[11px] text-rose-400/90 hover:text-rose-300 hover:bg-rose-500/10 border border-rose-500/25 hover:border-rose-500/45 transition-colors cursor-pointer disabled:opacity-50"
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-[2px] font-display text-[11px] text-status-danger border border-status-danger/30 hover:border-status-danger/60 hover:bg-status-danger-bg transition-colors cursor-pointer disabled:opacity-50"
                       >
                         <Trash2 size={11} />
                         <span>Delete chat</span>
@@ -629,6 +645,18 @@ export function AskLumiDrawer({
                 </div>
               )}
 
+              {/* Workspace Portal-Help-Only Info Banner (non-blocking) */}
+              {isWorkspacePortalOnly && (
+                <div className="mx-5 mt-3 flex items-start gap-2 rounded-[2px] border border-signal/35 bg-signal-dim px-3.5 py-2.5 text-xs text-signal">
+                  <Info size={14} className="shrink-0 mt-0.5" />
+                  <span className="font-display leading-snug">
+                    {workspaceDisabledCount > 0
+                      ? `Project search is paused on ${workspaceDisabledCount} project${workspaceDisabledCount === 1 ? '' : 's'} — you can still ask Lumi step-by-step questions about how to use the portal.`
+                      : 'No assigned projects yet — ask Lumi step-by-step questions about how to use any feature of the portal while you get started.'}
+                  </span>
+                </div>
+              )}
+
               {/* Main Body */}
               {!effectiveAiEnabled ? (
                 <div className="flex-1 flex flex-col items-center justify-center px-6 py-10 text-center">
@@ -636,53 +664,32 @@ export function AskLumiDrawer({
                     <ShieldOff size={22} />
                   </div>
                   <h3 className="font-display text-base font-semibold text-ink mb-2">
-                    {isWorkspace
-                      ? 'No AI-enabled projects available'
-                      : 'Lumi AI is paused for this manuscript'}
+                    Lumi AI is paused for this manuscript
                   </h3>
                   <p className="font-serif text-sm text-slate max-w-sm leading-relaxed mb-5">
-                    {isWorkspace ? (
-                      workspaceDisabledCount > 0 ? (
-                        <>
-                          Lumi AI is currently paused on {workspaceDisabledCount} of your project
-                          {workspaceDisabledCount === 1 ? '' : 's'}. Open any project to manage its
-                          AI privacy setting.
-                        </>
-                      ) : (
-                        <>
-                          Once you are assigned to an AI-enabled research project, Lumi will search
-                          your tasks, discussions, and attached documents here.
-                        </>
-                      )
-                    ) : (
-                      <>
-                        AI knowledge indexing and retrieval are turned off for{' '}
-                        <span className="text-ink font-medium">{projectName}</span> to keep
-                        sensitive manuscript data private. Any previously indexed chunks have been
-                        purged.
-                      </>
-                    )}
+                    AI knowledge indexing and retrieval are turned off for{' '}
+                    <span className="text-ink font-medium">{projectName}</span> to keep sensitive
+                    manuscript data private. Any previously indexed chunks have been purged.
                   </p>
-                  {!isWorkspace &&
-                    (isOwner ? (
-                      <button
-                        type="button"
-                        onClick={handleToggleAi}
-                        disabled={togglingAi}
-                        className="btn btn-primary btn-sm"
-                      >
-                        {togglingAi ? (
-                          <Loader2 size={14} className="animate-spin" />
-                        ) : (
-                          <ShieldCheck size={14} />
-                        )}
-                        <span>Enable Lumi AI</span>
-                      </button>
-                    ) : (
-                      <span className="badge badge-ongoing text-xs">
-                        Only the Principal can re-enable AI for this project
-                      </span>
-                    ))}
+                  {isOwner ? (
+                    <button
+                      type="button"
+                      onClick={handleToggleAi}
+                      disabled={togglingAi}
+                      className="btn btn-primary btn-sm"
+                    >
+                      {togglingAi ? (
+                        <Loader2 size={14} className="animate-spin" />
+                      ) : (
+                        <ShieldCheck size={14} />
+                      )}
+                      <span>Enable Lumi AI</span>
+                    </button>
+                  ) : (
+                    <span className="badge badge-ongoing text-xs">
+                      Only the Principal can re-enable AI for this project
+                    </span>
+                  )}
                 </div>
               ) : (
                 <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
@@ -690,14 +697,18 @@ export function AskLumiDrawer({
                     <div className="py-6 flex flex-col items-center text-center">
                       <LumiMascot size={72} className="mb-3.5" />
                       <h3 className="font-display text-base font-semibold text-ink mb-1.5">
-                        {isWorkspace
-                          ? 'Ask Lumi across your projects'
-                          : `Ask Lumi about ${projectName || 'this project'}`}
+                        {isWorkspacePortalOnly
+                          ? 'Ask Lumi how to use the portal'
+                          : isWorkspace
+                            ? 'Ask Lumi across your projects'
+                            : `Ask Lumi about ${projectName || 'this project'}`}
                       </h3>
                       <p className="font-serif text-sm text-slate max-w-sm leading-relaxed mb-6">
-                        {isWorkspace
-                          ? 'Lumi searches your assigned projects, tasks, comments, and attached documents with clickable links.'
-                          : "Lumi searches your project's tasks, threaded comments, and attached files to give concise, citation-backed answers."}
+                        {isWorkspacePortalOnly
+                          ? 'Ask step-by-step questions about settings, profile photos, passwords, tasks, files, meetings, and more.'
+                          : isWorkspace
+                            ? 'Lumi searches your assigned projects, tasks, comments, and attached documents — and gives step-by-step guides for any portal feature.'
+                            : "Lumi searches your project's tasks, threaded comments, and attached files — and answers how-to questions about portal features."}
                       </p>
 
                       <div className="w-full space-y-2 text-left">
@@ -710,9 +721,9 @@ export function AskLumiDrawer({
                             disabled={sending}
                             className="w-full flex items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-[2px] border border-hairline bg-paper hover:border-signal/60 hover:bg-glow-surface text-left transition-colors cursor-pointer group"
                           >
-                            <span className="flex items-center gap-2 min-w-0">
-                              <Sparkles size={13} className="text-signal shrink-0" />
-                              <span className="font-display text-xs sm:text-sm text-ink truncate">
+                            <span className="flex items-start gap-2 min-w-0">
+                              <Sparkles size={13} className="text-signal shrink-0 mt-0.5" />
+                              <span className="font-display text-xs sm:text-sm text-ink leading-snug">
                                 {prompt}
                               </span>
                             </span>
@@ -839,9 +850,11 @@ export function AskLumiDrawer({
                           <div className="inline-flex items-center gap-2 rounded-[2px] border border-signal/30 bg-signal-dim/40 px-3.5 py-2.5 font-display text-xs text-signal">
                             <Loader2 size={13} className="animate-spin" />
                             <span>
-                              {isWorkspace
-                                ? 'Lumi is searching across your projects…'
-                                : 'Lumi is searching project knowledge…'}
+                              {isWorkspacePortalOnly
+                                ? 'Lumi is preparing your guide…'
+                                : isWorkspace
+                                  ? 'Lumi is searching across your projects…'
+                                  : 'Lumi is searching project knowledge…'}
                             </span>
                           </div>
                         </div>
@@ -869,12 +882,14 @@ export function AskLumiDrawer({
                     }}
                     placeholder={
                       effectiveAiEnabled
-                        ? isWorkspace
-                          ? 'Ask about your projects, tasks, deadlines, or attached documents…'
-                          : 'Ask about tasks, discussions, blockers, or attached files…'
-                        : isWorkspace
-                          ? 'No AI-enabled projects available to search…'
-                          : 'Enable Lumi AI above to ask questions…'
+                        ? isWorkspacePortalOnly
+                          ? 'Ask how to use any portal feature (settings, passwords, tasks, files, meetings)…'
+                          : isWorkspace
+                            ? 'Ask about your projects, tasks, files — or how to use any feature…'
+                            : 'Ask about tasks, discussions, files — or how to use a feature…'
+                        : isOwner
+                          ? 'Enable Lumi AI above to ask questions…'
+                          : 'Lumi AI is paused by the Principal for this project…'
                     }
                     className="flex-1 text-sm resize-none disabled:opacity-55"
                   />
@@ -890,9 +905,11 @@ export function AskLumiDrawer({
                 </div>
                 <p className="mt-1.5 font-display text-[11px] text-slate flex items-center justify-between gap-2">
                   <span>
-                    {isWorkspace
-                      ? 'Grounded in your assigned projects, tasks & documents'
-                      : 'Grounded in project tasks, comments & attachments'}
+                    {isWorkspacePortalOnly
+                      ? 'Grounded in the ColabWithHasan portal help guide'
+                      : isWorkspace
+                        ? 'Grounded in your projects & portal help guide'
+                        : 'Grounded in project knowledge & portal help guide'}
                   </span>
                   <span className="hidden sm:inline">Enter to send · Shift+Enter newline</span>
                 </p>

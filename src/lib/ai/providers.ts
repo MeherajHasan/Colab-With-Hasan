@@ -151,9 +151,13 @@ export function wrapUntrustedData(label: string, content: string): string {
       .trim()
       .slice(0, 120) || 'data';
 
-  const safeContent = content.replace(/<\/?\s*untrusted_data\b/gi, (match) =>
-    match.startsWith('</') ? '&lt;/untrusted_data' : '&lt;untrusted_data'
-  );
+  const safeContent = content
+    .replace(/<\/?\s*untrusted_data\b/gi, (match) =>
+      match.startsWith('</') ? '&lt;/untrusted_data' : '&lt;untrusted_data'
+    )
+    .replace(/<\/?\s*portal_guide\b/gi, (match) =>
+      match.startsWith('</') ? '&lt;/portal_guide' : '&lt;portal_guide'
+    );
 
   return `<untrusted_data source="${safeLabel}">\n${safeContent}\n</untrusted_data>`;
 }
