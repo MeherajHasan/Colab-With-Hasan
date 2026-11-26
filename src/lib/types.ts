@@ -31,7 +31,10 @@ export type NotificationType =
   | 'new_comment'
   | 'project_added'
   | 'project_updated'
-  | 'task_due_soon';
+  | 'task_due_soon'
+  | 'meeting_scheduled'
+  | 'meeting_reminder'
+  | 'meeting_updated';
 
 // ---- Database row types ----
 
@@ -60,8 +63,24 @@ export interface Project {
   publication_link: string | null;
   owner_id: string;
   archived_at: string | null;
+  /** Permanent (Owner-modifiable) Google Meet link shared across all meetings in this project */
+  meeting_link?: string | null;
   /** Whether Lumi AI indexing & assistant features are enabled for this project (default true) */
   ai_enabled?: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProjectMeeting {
+  id: string;
+  project_id: string;
+  topic: string;
+  notes: string | null;
+  /** UTC ISO timestamp; UI displays & edits in Asia/Dhaka (Bangladesh Standard Time, UTC+6) */
+  starts_at: string;
+  duration_minutes: number;
+  reminder_sent_at: string | null;
+  created_by: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -168,7 +187,10 @@ export type ActivityAction =
   | 'task_due_date_changed'
   | 'comment_added'
   | 'attachment_added'
-  | 'attachment_removed';
+  | 'attachment_removed'
+  | 'meeting_scheduled'
+  | 'meeting_updated'
+  | 'meeting_deleted';
 
 export interface ActivityEntry {
   id: string;

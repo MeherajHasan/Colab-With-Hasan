@@ -5,6 +5,12 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { createInAppNotification } from '@/lib/notify';
+import { sendEmail, meetingEmailHtml, appUrl } from '@/lib/email';
+import {
+  DHAKA_OFFSET_MS,
+  formatMeetingDateTimeDhaka,
+  normalizeGoogleMeetUrl,
+} from '@/lib/meetings';
 import { fetchTaskAssigneesMap } from '@/lib/task-assignees-server';
 import { analyzeProjectHealth, type ProjectHealthAnalysis } from '@/lib/ai/analytics';
 import { generateText, isAiConfigured, wrapUntrustedData } from '@/lib/ai/providers';
@@ -55,6 +61,49 @@ type DueTask = {
   due_date: string;
   projects: { name: string; archived_at: string | null } | { name: string; archived_at: string | null }[] | null;
 };
+
+type DueMeetingProject = {
+  id: string;
+  name: string;
+  owner_id: string;
+  meeting_link: string | null;
+  archived_at: string | null;
+};
+
+type DueMeeting = {
+  id: string;
+  project_id: string;
+  topic: string;
+  notes: string | null;
+  starts_at: string;
+  duration_minutes: number;
+  projects: DueMeetingProject | DueMeetingProject[] | null;
+};
+
+type MeetingRecipient = {
+  id: string;
+  display_name: string | null;
+  email: string | null;
+};
+
+function isMissingMeetingsTable(
+  error: { code?: string; message?: string } | null | undefined
+): boolean {
+  if (!error) return false;
+  if (
+    error.code === '42P01' ||
+    error.code === '42703' ||
+    error.code === 'PGRST205' ||
+    error.code === 'PGRST204'
+  ) {
+    return true;
+  }
+  const msg = error.message ?? '';
+  return (
+    /(project_meetings|meeting_link)/i.test(msg) &&
+    /(does not exist|could not find|schema cache|relation|column)/i.test(msg)
+  );
+}
 
 type ActiveProject = {
   id: string;
@@ -233,6 +282,174 @@ export async function GET(request: Request) {
           taskId: task.id,
         });
         reminded++;
+      }
+    }
+
+    // ---- Phase 2: 1-Day-Before Meeting Email Reminders ----
+    let meetingsReminded = 0;
+
+    if (Date.now() - started < TIME_BUDGET_MS) {
+      try {
+        const nowIso = new Date().toISOString();
+        const [ty, tm, td] = tomorrow.split('-').map(Number);
+        const endOfTomorrowDhakaUtc = new Date(
+          Date.UTC(ty, tm - 1, td, 23, 59, 59, 999) - DHAKA_OFFSET_MS
+        ).toISOString();
+
+        const { data: meetingsData, error: meetingsErr } = await admin
+          .from('project_meetings')
+          .select(
+            'id, project_id, topic, notes, starts_at, duration_minutes, projects(id, name, owner_id, meeting_link, archived_at)'
+          )
+          .is('reminder_sent_at', null)
+          .gt('starts_at', nowIso)
+          .lte('starts_at', endOfTomorrowDhakaUtc)
+          .order('starts_at', { ascending: true })
+          .limit(200);
+
+        if (meetingsErr) {
+          if (!isMissingMeetingsTable(meetingsErr)) {
+            console.error('due-reminders: project_meetings query failed', meetingsErr);
+          }
+        } else {
+          const dueMeetings = ((meetingsData ?? []) as unknown as DueMeeting[]).map((m) => ({
+            ...m,
+            project: Array.isArray(m.projects) ? m.projects[0] : m.projects,
+          }));
+
+          for (const meeting of dueMeetings) {
+            if (Date.now() - started >= TIME_BUDGET_MS) break;
+
+            const project = meeting.project;
+            if (!project || project.archived_at) continue;
+
+            const normalizedLink = normalizeGoogleMeetUrl(project.meeting_link ?? '');
+            if (normalizedLink.error !== undefined) continue;
+            const meetingLink = normalizedLink.url;
+
+            // Load active project collaborators + owner BEFORE claiming reminder_sent_at
+            // so transient DB errors never burn the reminder slot or drop recipients.
+            const { data: memberships, error: memErr } = await admin
+              .from('project_members')
+              .select('user_id')
+              .eq('project_id', meeting.project_id);
+
+            if (memErr) {
+              console.error(
+                'due-reminders: could not load project_members for meeting',
+                meeting.id,
+                memErr
+              );
+              continue;
+            }
+
+            const candidateIds = new Set<string>();
+            for (const row of memberships ?? []) {
+              const uid = (row as { user_id?: string | null }).user_id;
+              if (uid) candidateIds.add(uid);
+            }
+            if (project.owner_id) {
+              candidateIds.add(project.owner_id);
+            }
+
+            const recipientIds = [...candidateIds];
+            if (recipientIds.length === 0) continue;
+
+            const { data: recipientProfiles, error: recipientErr } = await admin
+              .from('profiles')
+              .select('id, display_name, email')
+              .in('id', recipientIds)
+              .eq('is_active', true);
+
+            if (recipientErr) {
+              console.error(
+                'due-reminders: could not load active recipients for meeting',
+                meeting.id,
+                recipientErr
+              );
+              continue;
+            }
+
+            const recipients = (recipientProfiles ?? []) as MeetingRecipient[];
+            if (recipients.length === 0) continue;
+
+            // Atomically claim reminder_sent_at before sending any email so overlapping runs never double-email
+            const { data: claimedMeeting, error: claimMeetingErr } = await admin
+              .from('project_meetings')
+              .update({ reminder_sent_at: new Date().toISOString() })
+              .eq('id', meeting.id)
+              .is('reminder_sent_at', null)
+              .select('id');
+
+            if (claimMeetingErr) {
+              console.error('due-reminders: could not claim meeting', meeting.id, claimMeetingErr);
+              continue;
+            }
+            if (!claimedMeeting || claimedMeeting.length === 0) continue;
+
+            const { dateLabel, timeRangeLabel } = formatMeetingDateTimeDhaka(
+              meeting.starts_at,
+              meeting.duration_minutes
+            );
+            const projectName = project.name || 'your project';
+            const projectUrl = `${appUrl()}/projects/${meeting.project_id}?tab=meetings`;
+            const safeSubjectTopic = meeting.topic.replace(/[\r\n]+/g, ' ').trim();
+            const safeSubjectProject = projectName.replace(/[\r\n]+/g, ' ').trim();
+            const subject = `Meeting reminder: ${safeSubjectTopic} (${safeSubjectProject}) — ColabWithHasan`;
+
+            for (const recipient of recipients) {
+              await createInAppNotification({
+                userId: recipient.id,
+                type: 'meeting_reminder',
+                title: `Meeting reminder: ${meeting.topic}`,
+                message: `${dateLabel} · ${timeRangeLabel} (${meeting.duration_minutes} min) — ${projectName}`,
+                projectId: meeting.project_id,
+                email: false,
+              });
+
+              const email = recipient.email?.trim();
+              if (email) {
+                try {
+                  const res = await sendEmail({
+                    to: email,
+                    subject,
+                    html: meetingEmailHtml({
+                      recipientName: recipient.display_name,
+                      projectName,
+                      topic: meeting.topic,
+                      dateLabel,
+                      timeRangeLabel,
+                      durationMinutes: meeting.duration_minutes,
+                      meetingLink,
+                      notes: meeting.notes,
+                      projectUrl,
+                      kind: 'reminder_1day',
+                    }),
+                  });
+                  if (res && 'error' in res && res.error) {
+                    console.error(
+                      'due-reminders: meeting email error for',
+                      email,
+                      meeting.id,
+                      res.error
+                    );
+                  }
+                } catch (mailErr) {
+                  console.error(
+                    'due-reminders: meeting email exception for',
+                    email,
+                    meeting.id,
+                    mailErr
+                  );
+                }
+              }
+            }
+
+            meetingsReminded++;
+          }
+        }
+      } catch (meetingPhaseErr) {
+        console.error('due-reminders: meeting reminders phase failed', meetingPhaseErr);
       }
     }
 
@@ -432,6 +649,7 @@ export async function GET(request: Request) {
       deferred,
       today,
       tomorrow,
+      meetingsReminded,
       digestSent,
       bottleneckProjects,
     });

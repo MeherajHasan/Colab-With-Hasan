@@ -4,6 +4,7 @@ import { redirect, notFound } from 'next/navigation';
 import { ProjectDetailContent } from './ProjectDetailContent';
 import { isSupabaseConfigured } from '@/lib/supabase/config';
 import { fetchTaskAssigneesMap } from '@/lib/task-assignees-server';
+import type { Profile, ProjectMeeting } from '@/lib/types';
 import {
   mockProjects,
   mockProjectMembers,
@@ -97,6 +98,7 @@ export default async function ProjectDetailPage({
         commentCountMap={commentCountMap}
         currentUser={mockOwnerProfile}
         allUsers={mockAllProfiles}
+        initialMeetings={[]}
       />
     );
   }
@@ -118,6 +120,7 @@ export default async function ProjectDetailPage({
     tasksRes,
     allProfilesRes,
     commentCountsRes,
+    meetingsRes,
   ] = await Promise.all([
     admin.from('profiles').select('*').eq('id', user.id).single(),
     admin.from('projects').select('*').eq('id', projectId).single(),
@@ -139,6 +142,12 @@ export default async function ProjectDetailPage({
       .from('comments')
       .select('task_id, tasks!inner(project_id)')
       .eq('tasks.project_id', projectId),
+    admin
+      .from('project_meetings')
+      .select('*')
+      .eq('project_id', projectId)
+      .order('starts_at', { ascending: false })
+      .limit(100),
   ]);
 
   const profile = profileRes.data;
@@ -155,13 +164,19 @@ export default async function ProjectDetailPage({
   }
 
   // Extract members with profiles
-  const members = (membershipsRes.data || [])
-    .map((m) => (m as any).profiles)
-    .filter(Boolean);
+  const rawMemberships = (membershipsRes.data || []) as unknown as Array<{
+    user_id: string;
+    profiles: Profile | Profile[] | null;
+  }>;
+  const members: Profile[] = rawMemberships
+    .map((m) => (Array.isArray(m.profiles) ? m.profiles[0] : m.profiles))
+    .filter((p): p is Profile => Boolean(p));
 
   // Include the owner in the members list for display if missing
-  if (!members.find((m: any) => m.id === project.owner_id)) {
-    const ownerProfile = (allProfilesRes.data || []).find((p) => p.id === project.owner_id);
+  if (!members.find((m) => m.id === project.owner_id)) {
+    const ownerProfile = ((allProfilesRes.data || []) as Profile[]).find(
+      (p) => p.id === project.owner_id
+    );
     if (ownerProfile) {
       members.unshift(ownerProfile);
     }
@@ -187,6 +202,10 @@ export default async function ProjectDetailPage({
 
   const allUsers = profile.is_owner ? (allProfilesRes.data || []) : [];
 
+  const meetings: ProjectMeeting[] = meetingsRes.error
+    ? []
+    : ((meetingsRes.data ?? []) as ProjectMeeting[]);
+
   return (
     <ProjectDetailContent
       project={project}
@@ -195,6 +214,7 @@ export default async function ProjectDetailPage({
       commentCountMap={commentCountMap}
       currentUser={profile}
       allUsers={allUsers}
+      initialMeetings={meetings}
     />
   );
 }

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { motion } from 'framer-motion';
 import {
   ExternalLink,
@@ -13,6 +13,10 @@ import {
   ListChecks,
   History,
   Sparkles,
+  Video,
+  Calendar,
+  CalendarPlus,
+  Clock,
 } from 'lucide-react';
 import {
   StatusBadge,
@@ -32,6 +36,8 @@ import { TaskDetailPanel } from '@/components/tasks/TaskDetailPanel';
 import { EditProjectModal } from '@/components/modals/EditProjectModal';
 import { AddCollaboratorModal } from '@/components/modals/AddCollaboratorModal';
 import { ActivityFeed } from '@/components/projects/ActivityFeed';
+import { MeetingsPanel } from '@/components/meetings/MeetingsPanel';
+import { MeetingModal } from '@/components/meetings/MeetingModal';
 import {
   archiveProject,
   deleteProject,
@@ -42,13 +48,23 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { createClient } from '@/lib/supabase/client';
 import {
+  ONE_DAY_MS,
+  formatMeetingCountdown,
+  formatMeetingDateTimeDhaka,
+  getMeetingPhase,
+  getNextMeetingBoundaryMs,
+  normalizeGoogleMeetUrl,
+} from '@/lib/meetings';
+import {
   getAssigneeIds,
   getAssigneeRecords,
   hasUserCompleted,
   isSharedTask,
   isUserAssigned,
 } from '@/lib/task-assignees';
-import type { Profile, Project, Task } from '@/lib/types';
+import type { Profile, Project, ProjectMeeting, Task } from '@/lib/types';
+
+const EMPTY_MEETINGS: ProjectMeeting[] = [];
 
 interface ProjectDetailContentProps {
   project: Project;
@@ -57,6 +73,7 @@ interface ProjectDetailContentProps {
   commentCountMap: Record<string, number>;
   currentUser: Profile;
   allUsers: Profile[];
+  initialMeetings?: ProjectMeeting[];
 }
 
 export function ProjectDetailContent({
@@ -66,40 +83,182 @@ export function ProjectDetailContent({
   commentCountMap,
   currentUser,
   allUsers,
+  initialMeetings = EMPTY_MEETINGS,
 }: ProjectDetailContentProps) {
   const [taskList, setTaskList] = useState<Task[]>(tasks);
+  const [prevTasksProp, setPrevTasksProp] = useState<Task[]>(tasks);
+  const [meetings, setMeetings] = useState<ProjectMeeting[]>(initialMeetings);
+  const [prevInitialMeetings, setPrevInitialMeetings] =
+    useState<ProjectMeeting[]>(initialMeetings);
+  const propMeetingLink = project.meeting_link ?? null;
+  const [meetingLink, setMeetingLink] = useState<string | null>(propMeetingLink);
+  const [prevPropMeetingLink, setPrevPropMeetingLink] =
+    useState<string | null>(propMeetingLink);
+
   const [showTaskBuilder, setShowTaskBuilder] = useState(false);
   const [selectedAssigneeForBuilder, setSelectedAssigneeForBuilder] = useState<string | null>(null);
   const [showEditProject, setShowEditProject] = useState(false);
   const [showAddCollaborator, setShowAddCollaborator] = useState(false);
+  const [showScheduleMeeting, setShowScheduleMeeting] = useState(false);
   const [selectedTask, setSelectedTask] = useState<Task | null>(null);
   const [showArchiveConfirm, setShowArchiveConfirm] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [removingMember, setRemovingMember] = useState<Profile | null>(null);
   const [showAskLumi, setShowAskLumi] = useState(false);
   const [showCatchUp, setShowCatchUp] = useState(false);
-  // Tasks list or the project's activity history
-  const [view, setView] = useState<'tasks' | 'activity'>('tasks');
+  const [nowMs, setNowMs] = useState<number | null>(null);
+  const [meetingFeedback, setMeetingFeedback] = useState<{
+    id: number;
+    kind: 'success' | 'error';
+    message: string;
+  } | null>(null);
+
+  const safeMeetingLink = useMemo(
+    () => (meetingLink ? (normalizeGoogleMeetUrl(meetingLink).url ?? null) : null),
+    [meetingLink]
+  );
+
   const router = useRouter();
   const searchParams = useSearchParams();
 
-  // Auto-open task if navigated via notification link (?taskId=...)
-  useEffect(() => {
-    const taskIdParam = searchParams.get('taskId');
-    if (taskIdParam && taskList.length > 0) {
-      const target = taskList.find((t) => t.id === taskIdParam);
-      if (target) {
-        // If it's a subtask, select parent task if preferred, or select target directly
-        setSelectedTask(target);
-      }
-    }
-  }, [searchParams, taskList]);
+  const tabParam = searchParams.get('tab');
+  const [view, setView] = useState<'tasks' | 'meetings' | 'activity'>(
+    tabParam === 'meetings'
+      ? 'meetings'
+      : tabParam === 'activity'
+        ? 'activity'
+        : 'tasks'
+  );
+  const [prevTabParam, setPrevTabParam] = useState<string | null>(tabParam);
 
-  // Sync state when props update
-  useEffect(() => {
+  if (tabParam !== prevTabParam) {
+    setPrevTabParam(tabParam);
+    if (tabParam === 'meetings' || tabParam === 'activity' || tabParam === 'tasks') {
+      setView(tabParam);
+    }
+  }
+
+  // Sync task list when server props refresh
+  if (tasks !== prevTasksProp) {
+    setPrevTasksProp(tasks);
     setTaskList(tasks);
     setSelectedTask((prev) => (prev ? tasks.find((t) => t.id === prev.id) || null : null));
-  }, [tasks]);
+  }
+
+  // Sync meetings when server props refresh
+  if (initialMeetings !== prevInitialMeetings) {
+    setPrevInitialMeetings(initialMeetings);
+    setMeetings(initialMeetings);
+  }
+
+  // Sync permanent Meet link when server props refresh
+  if (propMeetingLink !== prevPropMeetingLink) {
+    setPrevPropMeetingLink(propMeetingLink);
+    setMeetingLink(propMeetingLink);
+  }
+
+  // Auto-open task if navigated via notification link (?taskId=...)
+  const taskIdParam = searchParams.get('taskId');
+  const [handledTaskIdParam, setHandledTaskIdParam] = useState<string | null>(null);
+  if (taskIdParam && taskIdParam !== handledTaskIdParam && taskList.length > 0) {
+    const target = taskList.find((t) => t.id === taskIdParam);
+    if (target) {
+      setHandledTaskIdParam(taskIdParam);
+      setSelectedTask(target);
+    }
+  }
+
+  // Hydration-safe live clock for meeting phases & header quick strip
+  useEffect(() => {
+    const rafId = window.requestAnimationFrame(() => {
+      setNowMs(Date.now());
+    });
+    const intervalId = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 15_000);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        setNowMs(Date.now());
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, []);
+
+  // Schedule exact boundary flip timer (Upcoming -> Ongoing -> Previous)
+  useEffect(() => {
+    if (nowMs === null) return;
+    const nextBoundary = getNextMeetingBoundaryMs(meetings, nowMs);
+    if (nextBoundary === null) return;
+    const delay = Math.max(150, nextBoundary - nowMs + 150);
+    if (delay > ONE_DAY_MS) return;
+    const timeoutId = window.setTimeout(() => {
+      setNowMs(Date.now());
+    }, delay);
+    return () => window.clearTimeout(timeoutId);
+  }, [meetings, nowMs]);
+
+  const { ongoingMeetings, upcomingMeetings } = useMemo(() => {
+    if (nowMs === null) {
+      return {
+        ongoingMeetings: [] as ProjectMeeting[],
+        upcomingMeetings: [] as ProjectMeeting[],
+      };
+    }
+
+    const live: ProjectMeeting[] = [];
+    const next: ProjectMeeting[] = [];
+
+    for (const m of meetings) {
+      const phase = getMeetingPhase(m.starts_at, m.duration_minutes, nowMs);
+      if (phase === 'ongoing') {
+        live.push(m);
+      } else if (phase === 'upcoming') {
+        next.push(m);
+      }
+    }
+
+    live.sort((a, b) => {
+      const aEnd =
+        new Date(a.starts_at).getTime() +
+        Math.max(5, a.duration_minutes || 60) * 60_000;
+      const bEnd =
+        new Date(b.starts_at).getTime() +
+        Math.max(5, b.duration_minutes || 60) * 60_000;
+      return aEnd - bEnd;
+    });
+
+    next.sort(
+      (a, b) =>
+        new Date(a.starts_at).getTime() - new Date(b.starts_at).getTime()
+    );
+
+    return { ongoingMeetings: live, upcomingMeetings: next };
+  }, [meetings, nowMs]);
+
+  const ongoingMeeting = ongoingMeetings[0] ?? null;
+  const nextUpcomingMeeting = upcomingMeetings[0] ?? null;
+
+  const handleMeetingSaved = (saved: ProjectMeeting, updatedLink?: string) => {
+    setMeetings((prev) => {
+      const exists = prev.some((m) => m.id === saved.id);
+      if (exists) {
+        return prev.map((m) => (m.id === saved.id ? saved : m));
+      }
+      return [...prev, saved];
+    });
+    if (updatedLink) {
+      setMeetingLink(updatedLink);
+    }
+  };
+
+  const handleMeetingDeleted = (meetingId: string) => {
+    setMeetings((prev) => prev.filter((m) => m.id !== meetingId));
+  };
 
   const handleUpdateTask = (taskId: string, updates: Partial<Task>) => {
     setTaskList((prev) =>
@@ -108,11 +267,16 @@ export function ProjectDetailContent({
     setSelectedTask((prev) => (prev && prev.id === taskId ? { ...prev, ...updates } : prev));
   };
 
-  // Latest displayed task list, readable from the realtime callback without re-subscribing
+  // Latest displayed task & meeting lists, readable from realtime callbacks without re-subscribing
   const taskListRef = useRef<Task[]>(taskList);
   useEffect(() => {
     taskListRef.current = taskList;
   }, [taskList]);
+
+  const meetingsRef = useRef<ProjectMeeting[]>(meetings);
+  useEffect(() => {
+    meetingsRef.current = meetings;
+  }, [meetings]);
 
   // Real-time synchronization via Supabase channel.
   // Changes are collected for a short moment and the page refreshes once, and only if
@@ -246,7 +410,13 @@ export function ProjectDetailContent({
           if ((payload.old as { id?: string } | null)?.id === project.id) router.push('/dashboard');
           return;
         }
-        if ((payload.new as { id?: string } | null)?.id === project.id) scheduleProjectRefresh();
+        const nextProject = payload.new as { id?: string; meeting_link?: string | null } | null;
+        if (nextProject?.id === project.id) {
+          if (Object.prototype.hasOwnProperty.call(nextProject, 'meeting_link')) {
+            setMeetingLink(nextProject.meeting_link ?? null);
+          }
+          scheduleProjectRefresh();
+        }
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'project_members' }, (payload) => {
         if (payload.eventType === 'DELETE') {
@@ -270,12 +440,57 @@ export function ProjectDetailContent({
       })
       .subscribe();
 
+    // Separate channel for project meetings live sync
+    const meetingsChannel = supabase
+      .channel(`project-meetings-${project.id}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'project_meetings',
+          filter: `project_id=eq.${project.id}`,
+        },
+        (payload) => {
+          if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
+            const row = payload.new as ProjectMeeting | null;
+            if (row && row.id) {
+              setMeetings((prev) => {
+                const exists = prev.some((m) => m.id === row.id);
+                return exists
+                  ? prev.map((m) => (m.id === row.id ? row : m))
+                  : [...prev, row];
+              });
+            }
+          }
+          scheduleProjectRefresh();
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'DELETE', schema: 'public', table: 'project_meetings' },
+        (payload) => {
+          const oldRow = payload.old as { id?: string; project_id?: string } | null;
+          const oldId = oldRow?.id;
+          const belongsToThisProject =
+            oldRow?.project_id === project.id ||
+            Boolean(oldId && meetingsRef.current.some((m) => m.id === oldId));
+          if (!belongsToThisProject) return;
+          if (oldId) {
+            setMeetings((prev) => prev.filter((m) => m.id !== oldId));
+          }
+          scheduleProjectRefresh();
+        }
+      )
+      .subscribe();
+
     return () => {
       if (timer) clearTimeout(timer);
       supabase.removeChannel(channel);
       supabase.removeChannel(commentsChannel);
       supabase.removeChannel(projectChannel);
       supabase.removeChannel(assigneesChannel);
+      supabase.removeChannel(meetingsChannel);
     };
   }, [project.id, router, currentUser.id]);
 
@@ -747,6 +962,155 @@ export function ProjectDetailContent({
         </div>
       </header>
 
+      {/* Live / Next Meeting Quick Banner (visible immediately on project page) */}
+      {nowMs !== null && ongoingMeeting && (
+        <div className="group relative rounded-[2px] border border-status-published/55 bg-surface px-4 sm:px-5 py-3.5 mb-6 transition-all duration-200 hover:border-status-published hover:bg-glow-surface shadow-[0_0_24px_-8px_rgba(52,211,153,0.3)]">
+          {safeMeetingLink ? (
+            <a
+              href={safeMeetingLink}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label={`Join live meeting ${ongoingMeeting.topic} on Google Meet`}
+              className="absolute inset-0 z-0 rounded-[2px]"
+            />
+          ) : (
+            <button
+              type="button"
+              onClick={() => setView('meetings')}
+              aria-label={`View live meeting ${ongoingMeeting.topic}`}
+              className="absolute inset-0 z-0 rounded-[2px] w-full h-full cursor-pointer"
+            />
+          )}
+
+          <div className="relative z-10 pointer-events-none flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start sm:items-center gap-3 min-w-0">
+              <span className="relative flex h-2.5 w-2.5 shrink-0 mt-1.5 sm:mt-0">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-status-published opacity-65" />
+                <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-status-published" />
+              </span>
+
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="font-display text-xs font-semibold text-status-published">
+                    Live meeting
+                  </span>
+                  <span className="font-display text-sm font-semibold text-ink truncate group-hover:text-signal transition-colors">
+                    {ongoingMeeting.topic}
+                  </span>
+                  <span className="badge badge-published tabular-nums text-[11px]">
+                    {formatMeetingCountdown(
+                      ongoingMeeting.starts_at,
+                      ongoingMeeting.duration_minutes,
+                      nowMs
+                    )}
+                  </span>
+                </div>
+                <p className="font-display text-xs tabular-nums text-slate mt-0.5 flex items-center gap-1.5 flex-wrap">
+                  <Clock size={12} className="text-signal shrink-0" />
+                  <span>
+                    {
+                      formatMeetingDateTimeDhaka(
+                        ongoingMeeting.starts_at,
+                        ongoingMeeting.duration_minutes
+                      ).timeRangeLabel
+                    }
+                  </span>
+                  {safeMeetingLink && (
+                    <span className="text-status-published font-medium">
+                      · Click to join Google Meet
+                    </span>
+                  )}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {safeMeetingLink && (
+                <span className="inline-flex items-center gap-1.5 rounded-[2px] border border-status-published/45 bg-status-published-bg px-3 py-1.5 font-display text-xs font-semibold text-status-published group-hover:bg-[#047857] group-hover:text-white transition-colors">
+                  <Video size={13} />
+                  <span>Join Meet</span>
+                  <ExternalLink size={12} />
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setView('meetings');
+                }}
+                className="pointer-events-auto btn btn-secondary btn-xs"
+              >
+                <span>View meetings</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {nowMs !== null && !ongoingMeeting && nextUpcomingMeeting && (
+        <div className="rounded-[2px] border border-hairline hover:border-signal/45 bg-surface px-4 sm:px-5 py-3 mb-6 transition-colors">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <button
+              type="button"
+              onClick={() => setView('meetings')}
+              className="flex items-start sm:items-center gap-3 min-w-0 flex-1 text-left group cursor-pointer"
+            >
+              <div className="w-8 h-8 rounded-[2px] border border-signal/30 bg-signal-dim flex items-center justify-center text-signal shrink-0 mt-0.5 sm:mt-0">
+                <Calendar size={15} />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="font-display text-xs font-medium text-signal">
+                    Next meeting
+                  </span>
+                  <span className="font-display text-sm font-semibold text-ink truncate group-hover:text-signal transition-colors">
+                    {nextUpcomingMeeting.topic}
+                  </span>
+                  <span className="badge badge-venue tabular-nums text-[11px]">
+                    {formatMeetingCountdown(
+                      nextUpcomingMeeting.starts_at,
+                      nextUpcomingMeeting.duration_minutes,
+                      nowMs
+                    )}
+                  </span>
+                </div>
+                <p className="font-display text-xs tabular-nums text-slate mt-0.5">
+                  {(() => {
+                    const fmt = formatMeetingDateTimeDhaka(
+                      nextUpcomingMeeting.starts_at,
+                      nextUpcomingMeeting.duration_minutes
+                    );
+                    return `${fmt.dateLabel} · ${fmt.timeRangeLabel}`;
+                  })()}
+                </p>
+              </div>
+            </button>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {safeMeetingLink && (
+                <a
+                  href={safeMeetingLink}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn btn-secondary btn-xs"
+                >
+                  <ExternalLink size={12} />
+                  <span>Open Meet</span>
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={() => setView('meetings')}
+                className="btn btn-ghost btn-xs text-slate hover:text-signal"
+              >
+                <span>Meetings</span>
+                <ChevronRight size={13} />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Members + Progress */}
       <section className="card mb-6">
         <div className="flex items-center justify-between gap-3 mb-4">
@@ -804,7 +1168,7 @@ export function ProjectDetailContent({
         </div>
       </section>
 
-      {/* Tasks / Activity switcher with layoutId highlight */}
+      {/* Tasks / Meetings / Activity switcher with layoutId highlight */}
       <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
         <div
           role="tablist"
@@ -814,10 +1178,17 @@ export function ProjectDetailContent({
           {(
             [
               { id: 'tasks', label: 'Tasks', icon: ListChecks },
+              { id: 'meetings', label: 'Meetings', icon: Video },
               { id: 'activity', label: 'Activity', icon: History },
             ] as const
           ).map(({ id, label, icon: Icon }) => {
             const active = view === id;
+            const showLiveDot = id === 'meetings' && nowMs !== null && ongoingMeetings.length > 0;
+            const upcomingCount =
+              id === 'meetings' && nowMs !== null && !showLiveDot
+                ? upcomingMeetings.length
+                : 0;
+
             return (
               <button
                 key={id}
@@ -840,6 +1211,26 @@ export function ProjectDetailContent({
                 )}
                 <Icon size={14} className="relative z-10" />
                 <span className="relative z-10">{label}</span>
+                {showLiveDot && (
+                  <span
+                    aria-label="Meeting live now"
+                    className="relative z-10 flex h-2 w-2 ml-0.5"
+                  >
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-status-published opacity-75" />
+                    <span className="relative inline-flex rounded-full h-2 w-2 bg-status-published" />
+                  </span>
+                )}
+                {upcomingCount > 0 && (
+                  <span
+                    className={`relative z-10 ml-0.5 px-1.5 py-0.5 rounded-[2px] font-display text-[10px] leading-none tabular-nums ${
+                      active
+                        ? 'bg-white/20 text-white'
+                        : 'bg-signal-dim text-signal'
+                    }`}
+                  >
+                    {upcomingCount}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -847,6 +1238,17 @@ export function ProjectDetailContent({
         <div className="flex flex-wrap items-center gap-2">
           {isProjectMember && (
             <>
+              {isOwner && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm min-h-[38px]"
+                  onClick={() => setShowScheduleMeeting(true)}
+                  title="Schedule a Google Meet session in Bangladesh Time (BST)"
+                >
+                  <CalendarPlus size={14} className="text-signal" />
+                  <span>Schedule meeting</span>
+                </button>
+              )}
               <button
                 type="button"
                 className="btn btn-secondary btn-sm min-h-[38px]"
@@ -881,7 +1283,22 @@ export function ProjectDetailContent({
         </div>
       </div>
 
-      {view === 'activity' ? (
+      {view === 'meetings' ? (
+        <div role="tabpanel" id="project-panel-meetings" aria-labelledby="project-tab-meetings">
+          <MeetingsPanel
+            projectId={project.id}
+            projectName={project.name}
+            meetingLink={meetingLink}
+            meetings={meetings}
+            isOwner={isOwner}
+            nowMs={nowMs}
+            externalFeedback={meetingFeedback}
+            onMeetingLinkUpdated={(newLink) => setMeetingLink(newLink)}
+            onMeetingSaved={handleMeetingSaved}
+            onMeetingDeleted={handleMeetingDeleted}
+          />
+        </div>
+      ) : view === 'activity' ? (
         <div role="tabpanel" id="project-panel-activity" aria-labelledby="project-tab-activity">
           <ActivityFeed
             projectId={project.id}
@@ -892,46 +1309,72 @@ export function ProjectDetailContent({
             }}
           />
         </div>
-      ) : topLevelTasks.length > 0 ? (
-        <TaskList
-          tasksByAssignee={tasksByAssignee}
-          subtaskMap={subtaskMap}
-          members={members}
-          currentUser={currentUser}
-          commentCountMap={commentCountMap}
-          onTaskClick={setSelectedTask}
-          projectOwner={project.owner_id}
-          onToggleTask={handleToggleTask}
-          onToggleSequential={handleToggleSequential}
-          onReorderTasks={handleReorderTasks}
-          onOpenTaskBuilder={(assigneeId) => {
-            setSelectedAssigneeForBuilder(assigneeId || (isOwner ? null : currentUser.id));
-            setShowTaskBuilder(true);
-          }}
-        />
       ) : (
-        <div className="card text-center py-12">
-          <p className="text-text-muted text-lg mb-2">No tasks yet</p>
-          <p className="text-text-muted text-sm mb-4">
-            {isOwner
-              ? 'Use the Dynamic Task Builder to create tasks for your team.'
-              : isProjectMember
-                ? 'You can open a task for yourself or wait for your project owner to assign tasks.'
-                : 'Your project owner will assign tasks to you soon.'}
-          </p>
-          {isProjectMember && (
-            <button
-              className="btn btn-primary"
-              onClick={() => {
-                setSelectedAssigneeForBuilder(isOwner ? null : currentUser.id);
+        <div role="tabpanel" id="project-panel-tasks" aria-labelledby="project-tab-tasks">
+          {topLevelTasks.length > 0 ? (
+            <TaskList
+              tasksByAssignee={tasksByAssignee}
+              subtaskMap={subtaskMap}
+              members={members}
+              currentUser={currentUser}
+              commentCountMap={commentCountMap}
+              onTaskClick={setSelectedTask}
+              projectOwner={project.owner_id}
+              onToggleTask={handleToggleTask}
+              onToggleSequential={handleToggleSequential}
+              onReorderTasks={handleReorderTasks}
+              onOpenTaskBuilder={(assigneeId) => {
+                setSelectedAssigneeForBuilder(assigneeId || (isOwner ? null : currentUser.id));
                 setShowTaskBuilder(true);
               }}
-            >
-              <Plus size={16} />
-              {isOwner ? 'Create Tasks' : 'Create Task'}
-            </button>
+            />
+          ) : (
+            <div className="card text-center py-12">
+              <p className="text-text-muted text-lg mb-2">No tasks yet</p>
+              <p className="text-text-muted text-sm mb-4">
+                {isOwner
+                  ? 'Use the Dynamic Task Builder to create tasks for your team.'
+                  : isProjectMember
+                    ? 'You can open a task for yourself or wait for your project owner to assign tasks.'
+                    : 'Your project owner will assign tasks to you soon.'}
+              </p>
+              {isProjectMember && (
+                <button
+                  className="btn btn-primary"
+                  onClick={() => {
+                    setSelectedAssigneeForBuilder(isOwner ? null : currentUser.id);
+                    setShowTaskBuilder(true);
+                  }}
+                >
+                  <Plus size={16} />
+                  {isOwner ? 'Create Tasks' : 'Create Task'}
+                </button>
+              )}
+            </div>
           )}
         </div>
+      )}
+
+      {/* Quick Schedule Meeting Modal (launched from workspace action bar) */}
+      {showScheduleMeeting && isOwner && (
+        <MeetingModal
+          key="quick-schedule"
+          projectId={project.id}
+          projectName={project.name}
+          existingMeetingLink={safeMeetingLink ?? meetingLink}
+          onClose={() => setShowScheduleMeeting(false)}
+          onSaved={({ meeting: saved, meetingLink: updatedLink, emailSentImmediately }) => {
+            handleMeetingSaved(saved, updatedLink);
+            setMeetingFeedback({
+              id: Date.now(),
+              kind: 'success',
+              message: emailSentImmediately
+                ? `"${saved.topic}" scheduled — reminder email with the Google Meet link sent to all project members.`
+                : `"${saved.topic}" scheduled — members notified and automatic email reminder queued 1 day before.`,
+            });
+            setView('meetings');
+          }}
+        />
       )}
 
       {/* Task Detail Panel (slide-over) */}

@@ -2,7 +2,10 @@
 
 import { motion, AnimatePresence } from 'framer-motion';
 import { AlertTriangle, X } from 'lucide-react';
-import { ReactNode, useCallback, useEffect } from 'react';
+import { ReactNode, useCallback, useEffect, useSyncExternalStore } from 'react';
+import { createPortal } from 'react-dom';
+
+const emptySubscribe = () => () => {};
 
 interface ConfirmDialogProps {
   open: boolean;
@@ -47,6 +50,12 @@ export function ConfirmDialog({
     };
   }, [open, handleKeyDown]);
 
+  const isClient = useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false
+  );
+
   const confirmBtnClass =
     variant === 'danger'
       ? 'btn btn-danger'
@@ -54,10 +63,12 @@ export function ConfirmDialog({
         ? 'btn bg-status-pending-bg text-status-pending border-status-pending/40 hover:border-status-pending'
         : 'btn btn-primary';
 
-  return (
+  if (!isClient) return null;
+
+  return createPortal(
     <AnimatePresence>
       {open && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4">
           <motion.div
             className="absolute inset-0 bg-black/60 backdrop-blur-[2px]"
             initial={{ opacity: 0 }}
@@ -134,6 +145,7 @@ export function ConfirmDialog({
           </motion.div>
         </div>
       )}
-    </AnimatePresence>
+    </AnimatePresence>,
+    document.body
   );
 }

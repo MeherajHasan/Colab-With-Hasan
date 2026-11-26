@@ -1,6 +1,7 @@
 import 'server-only';
 import { Resend } from 'resend';
 import nodemailer from 'nodemailer';
+import { normalizeGoogleMeetUrl } from '@/lib/meetings';
 
 function getGmailTransporter() {
   const user = process.env.GMAIL_USER;
@@ -278,6 +279,183 @@ export function notificationEmailHtml({
                     </a>
                     <p style="margin:24px 0 0; font-size:12px; color:#6b7176;">
                       You're receiving this because you're part of a project on ColabWithHasan.
+                    </p>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+        </table>
+      </body>
+    </html>
+  `;
+}
+
+/**
+ * Dedicated email template for Project Meetings (scheduled soon, 1-day reminder, or updated soon).
+ * Styled in Deep Midnight Navy (#0B1220 / #111B2E) + Clinical Cerulean (#38BDF8 / #2674B8).
+ */
+export function meetingEmailHtml(params: {
+  recipientName?: string | null;
+  projectName: string;
+  topic: string;
+  dateLabel: string;
+  timeRangeLabel: string;
+  durationMinutes: number;
+  meetingLink: string;
+  notes?: string | null;
+  projectUrl: string;
+  kind: 'scheduled_soon' | 'reminder_1day' | 'updated_soon';
+}): string {
+  const safeGreeting = params.recipientName
+    ? `Hi ${escapeHtml(params.recipientName)},`
+    : 'Hi,';
+  const safeProjectName = escapeHtml(params.projectName);
+  const safeTopic = escapeHtml(params.topic);
+  const safeDateLabel = escapeHtml(params.dateLabel);
+  const safeTimeRangeLabel = escapeHtml(params.timeRangeLabel);
+  const safeDuration = Math.max(5, Math.round(Number(params.durationMinutes) || 60));
+  const trimmedNotes = params.notes?.trim() ?? '';
+  const safeNotes = trimmedNotes ? escapeHtml(trimmedNotes) : '';
+
+  const normalizedMeet = normalizeGoogleMeetUrl(params.meetingLink);
+  let safeMeetHref: string | null = null;
+  if (normalizedMeet.url) {
+    try {
+      const parsedMeet = new URL(normalizedMeet.url);
+      if (
+        parsedMeet.protocol === 'https:' &&
+        parsedMeet.hostname.toLowerCase() === 'meet.google.com' &&
+        parsedMeet.port === '' &&
+        !parsedMeet.username &&
+        !parsedMeet.password
+      ) {
+        safeMeetHref = escapeHtml(normalizedMeet.url);
+      }
+    } catch {
+      safeMeetHref = null;
+    }
+  }
+
+  const trimmedProjectUrl = params.projectUrl.trim();
+  const safeProjectHref = /^https?:\/\//i.test(trimmedProjectUrl)
+    ? escapeHtml(trimmedProjectUrl)
+    : escapeHtml(`${appUrl()}/dashboard`);
+
+  const badgeLabel =
+    params.kind === 'reminder_1day'
+      ? 'Meeting Reminder'
+      : params.kind === 'updated_soon'
+        ? 'Meeting Updated'
+        : 'Upcoming Meeting';
+
+  const heading =
+    params.kind === 'reminder_1day'
+      ? `Reminder: ${safeTopic}`
+      : params.kind === 'updated_soon'
+        ? `Meeting updated: ${safeTopic}`
+        : `Meeting scheduled: ${safeTopic}`;
+
+  const intro =
+    params.kind === 'reminder_1day'
+      ? `You have an upcoming meeting for <strong style="color:#E2E8F0;">${safeProjectName}</strong>.`
+      : params.kind === 'updated_soon'
+        ? `Details for an upcoming meeting in <strong style="color:#E2E8F0;">${safeProjectName}</strong> have been updated.`
+        : `A new meeting has been scheduled soon for <strong style="color:#E2E8F0;">${safeProjectName}</strong>.`;
+
+  return `
+    <!DOCTYPE html>
+    <html>
+      <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+      </head>
+      <body style="margin:0; padding:0; background:#0B1220; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;">
+        <table width="100%" cellpadding="0" cellspacing="0" style="background:#0B1220; padding:40px 16px;">
+          <tr>
+            <td align="center">
+              <table width="100%" cellpadding="0" cellspacing="0" style="max-width:520px; background:#111B2E; border-radius:14px; border:1px solid #1E2E4A; padding:36px;">
+                <tr>
+                  <td>
+                    <div style="margin:0 0 16px;">
+                      <span style="display:inline-block; background:#102A43; border:1px solid #2674B8; color:#38BDF8; font-size:11px; font-weight:700; letter-spacing:0.08em; text-transform:uppercase; padding:5px 10px; border-radius:999px;">
+                        ${badgeLabel}
+                      </span>
+                    </div>
+                    <p style="margin:0 0 8px; font-size:14px; color:#94A3B8;">
+                      ${safeGreeting}
+                    </p>
+                    <h1 style="margin:0 0 10px; font-size:20px; font-weight:700; color:#F8FAFC; line-height:1.35;">
+                      ${heading}
+                    </h1>
+                    <p style="margin:0 0 22px; font-size:14px; color:#CBD5E1; line-height:1.6;">
+                      ${intro}
+                    </p>
+
+                    <table width="100%" cellpadding="0" cellspacing="0" style="background:#0B1220; border:1px solid #1E2E4A; border-radius:10px; padding:18px 20px; margin-bottom:22px;">
+                      <tr>
+                        <td style="padding:0 0 12px;">
+                          <p style="margin:0 0 3px; font-size:11px; font-weight:600; color:#64748B; text-transform:uppercase; letter-spacing:0.08em;">
+                            Project
+                          </p>
+                          <p style="margin:0; font-size:15px; font-weight:600; color:#F8FAFC;">
+                            ${safeProjectName}
+                          </p>
+                        </td>
+                      </tr>
+                      <tr>
+                        <td style="padding:12px 0; border-top:1px solid #1E2E4A;">
+                          <p style="margin:0 0 3px; font-size:11px; font-weight:600; color:#64748B; text-transform:uppercase; letter-spacing:0.08em;">
+                            Topic
+                          </p>
+                          <p style="margin:0; font-size:15px; font-weight:600; color:#38BDF8;">
+                            ${safeTopic}
+                          </p>
+                        </td>
+                      </tr>
+                      <tr>
+                        <td style="padding:12px 0 ${safeNotes ? '12px' : '0'}; border-top:1px solid #1E2E4A;">
+                          <p style="margin:0 0 3px; font-size:11px; font-weight:600; color:#64748B; text-transform:uppercase; letter-spacing:0.08em;">
+                            When
+                          </p>
+                          <p style="margin:0 0 2px; font-size:15px; font-weight:600; color:#F8FAFC;">
+                            ${safeDateLabel}
+                          </p>
+                          <p style="margin:0; font-size:14px; color:#CBD5E1;">
+                            ${safeTimeRangeLabel} &middot; ${safeDuration} min
+                          </p>
+                        </td>
+                      </tr>
+                      ${
+                        safeNotes
+                          ? `<tr>
+                        <td style="padding:12px 0 0; border-top:1px solid #1E2E4A;">
+                          <p style="margin:0 0 4px; font-size:11px; font-weight:600; color:#64748B; text-transform:uppercase; letter-spacing:0.08em;">
+                            Agenda / Notes
+                          </p>
+                          <p style="margin:0; font-size:14px; color:#E2E8F0; line-height:1.55; white-space:pre-wrap;">${safeNotes}</p>
+                        </td>
+                      </tr>`
+                          : ''
+                      }
+                    </table>
+
+                    ${
+                      safeMeetHref
+                        ? `<div style="margin:0 0 18px;">
+                      <a href="${safeMeetHref}" style="display:inline-block; background:#2674B8; color:#FFFFFF; text-decoration:none; font-size:14px; font-weight:600; padding:12px 22px; border-radius:9px; border:1px solid #38BDF8;">
+                        Join Google Meet
+                      </a>
+                    </div>`
+                        : ''
+                    }
+
+                    <p style="margin:0 0 22px; font-size:13px; color:#94A3B8; line-height:1.5;">
+                      <a href="${safeProjectHref}" style="color:#38BDF8; text-decoration:none; font-weight:500;">Open project in ColabWithHasan &rarr;</a>
+                    </p>
+
+                    <p style="margin:0; padding-top:16px; border-top:1px solid #1E2E4A; font-size:12px; color:#64748B; line-height:1.5;">
+                      You're receiving this because you're part of ${safeProjectName} on ColabWithHasan.
                     </p>
                   </td>
                 </tr>

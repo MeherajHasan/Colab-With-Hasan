@@ -15,6 +15,8 @@ import {
   FolderPlus,
   FolderEdit,
   FileEdit,
+  Video,
+  CalendarClock,
 } from 'lucide-react';
 import {
   getNotifications,
@@ -146,10 +148,16 @@ export function NotificationBell({
     }
 
     if (notif.project_id) {
-      const url = `/projects/${notif.project_id}${
-        notif.task_id ? `?taskId=${notif.task_id}` : ''
-      }`;
-      router.push(url);
+      const isMeetingNotif =
+        notif.type === 'meeting_scheduled' ||
+        notif.type === 'meeting_reminder' ||
+        notif.type === 'meeting_updated';
+      const query = isMeetingNotif
+        ? '?tab=meetings'
+        : notif.task_id
+          ? `?taskId=${notif.task_id}`
+          : '';
+      router.push(`/projects/${notif.project_id}${query}`);
     }
   };
 
@@ -190,6 +198,12 @@ export function NotificationBell({
         return <FolderEdit size={15} className="text-signal shrink-0 mt-0.5" />;
       case 'task_updated':
         return <FileEdit size={15} className="text-signal shrink-0 mt-0.5" />;
+      case 'meeting_scheduled':
+        return <Video size={15} className="text-signal shrink-0 mt-0.5" />;
+      case 'meeting_reminder':
+        return <CalendarClock size={15} className="text-status-pending shrink-0 mt-0.5" />;
+      case 'meeting_updated':
+        return <Video size={15} className="text-signal shrink-0 mt-0.5" />;
       case 'task_assigned':
       default:
         return (

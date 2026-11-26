@@ -20,6 +20,7 @@ import {
   Trash2,
   UserMinus,
   UserPlus,
+  Video,
 } from 'lucide-react';
 import { Avatar } from '@/components/ui/Avatar';
 import { createClient } from '@/lib/supabase/client';
@@ -58,6 +59,9 @@ const ACTION_ICONS: Partial<Record<ActivityAction, { icon: LucideIcon; className
   comment_added: { icon: MessageSquare, className: 'text-text-secondary' },
   attachment_added: { icon: Paperclip, className: 'text-accent' },
   attachment_removed: { icon: Paperclip, className: 'text-text-muted' },
+  meeting_scheduled: { icon: Video, className: 'text-accent' },
+  meeting_updated: { icon: CalendarClock, className: 'text-text-secondary' },
+  meeting_deleted: { icon: Trash2, className: 'text-danger' },
 };
 const FALLBACK_ICON = { icon: History, className: 'text-text-muted' };
 
