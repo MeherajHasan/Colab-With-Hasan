@@ -94,7 +94,7 @@ export type ProjectAiAccessResult =
  */
 export async function assertProjectAiAccess(
   projectId: string,
-  opts?: { requireOwner?: boolean; requireAiEnabled?: boolean }
+  opts?: { requireOwner?: boolean; requireAiEnabled?: boolean; allowArchived?: boolean }
 ): Promise<ProjectAiAccessResult> {
   if (!idSchema.safeParse(projectId).success) {
     return { ok: false, status: 400, error: 'Invalid project ID.' };
@@ -201,6 +201,14 @@ export async function assertProjectAiAccess(
     archived_at: (projectRow.archived_at as string | null) ?? null,
     ai_enabled: aiEnabled,
   };
+
+  if (opts?.allowArchived !== true && project.archived_at !== null) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'Lumi AI is unavailable for archived projects.',
+    };
+  }
 
   if (opts?.requireAiEnabled !== false && project.ai_enabled === false) {
     return {

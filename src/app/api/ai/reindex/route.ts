@@ -45,7 +45,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: access.error }, { status: access.status });
   }
 
-  const { admin, userId } = access;
+  const { admin, userId, profile } = access;
 
   const quota = await checkQuota(admin, userId);
   if (!quota.allowed) {
@@ -80,8 +80,9 @@ export async function POST(request: Request) {
     if (result.migrationMissing) {
       return NextResponse.json(
         {
-          error:
-            'The Lumi AI database tables are not set up yet. Run supabase/migrations/2026-11-23-ai-rag-agents.sql in Supabase SQL Editor first.',
+          error: profile.is_owner
+            ? 'The Lumi AI database tables are not set up yet. Run supabase/migrations/2026-11-23-ai-rag-agents.sql in Supabase SQL Editor first.'
+            : 'Lumi AI knowledge indexing is not set up yet. Please contact the project owner.',
         },
         { status: 503 }
       );

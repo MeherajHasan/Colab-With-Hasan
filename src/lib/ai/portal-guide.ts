@@ -1330,6 +1330,29 @@ function isShortPortalFollowUp(cleanText: string): boolean {
 // Prompt Context & Deterministic Fallback Builders
 // ---------------------------------------------------------------------------
 
+const OWNER_ONLY_COLLABORATOR_FALLBACK =
+  '- **Restricted to Principal (Owner):** Inviting new researchers, managing user accounts, forcing password resets, and deactivating or removing accounts are restricted to the Principal (Owner). Please contact the Principal if you need account or team access changes.';
+
+function getRoleSafeSectionSteps(
+  section: PortalGuideSection,
+  isOwner: boolean
+): string {
+  if (isOwner) {
+    return section.steps;
+  }
+
+  if (section.audience === 'owner') {
+    return OWNER_ONLY_COLLABORATOR_FALLBACK;
+  }
+
+  return section.steps
+    .replace(/\s+from\s+`\/admin\/users`/gi, ' for your account')
+    .replace(/\s*\(`\/admin\/users`\)/gi, '')
+    .replace(/\s*\(\/admin\/users\)/gi, '')
+    .replace(/`\/admin\/[a-z0-9/_-]+`/gi, '')
+    .replace(/\/admin\/[a-z0-9/_-]+/gi, '');
+}
+
 function buildPortalGuideContext(
   sections: PortalGuideSection[],
   isOwner: boolean
@@ -1341,7 +1364,7 @@ function buildPortalGuideContext(
     : 'Signed-in user role: Research Collaborator (non-owner). Tailor instructions to what a Collaborator can do, and clearly note whenever an action is Principal (Owner)-only so they know to ask the Principal.';
 
   const body = sections
-    .map((section) => `### ${section.title}\n${section.steps}`)
+    .map((section) => `### ${section.title}\n${getRoleSafeSectionSteps(section, isOwner)}`)
     .join('\n\n');
 
   return [
@@ -1498,7 +1521,7 @@ export function buildDeterministicPortalGuideAnswer(
   }
 
   for (const section of sectionsToRender) {
-    parts.push(`### ${section.title}\n\n${section.steps}`);
+    parts.push(`### ${section.title}\n\n${getRoleSafeSectionSteps(section, isOwner)}`);
   }
 
   return parts.join('\n\n');

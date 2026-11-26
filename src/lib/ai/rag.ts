@@ -118,16 +118,24 @@ export function formatVectorLiteral(vec: number[]): string {
 async function isProjectAiEnabled(admin: Admin, projectId: string): Promise<boolean> {
   const { data, error } = await admin
     .from('projects')
-    .select('id, ai_enabled')
+    .select('id, ai_enabled, archived_at')
     .eq('id', projectId)
     .maybeSingle();
 
   if (error) {
-    if (isMissingAiTable(error)) return true;
+    if (isMissingAiTable(error)) {
+      const { data: legacy } = await admin
+        .from('projects')
+        .select('id, archived_at')
+        .eq('id', projectId)
+        .maybeSingle();
+      if (!legacy || legacy.archived_at !== null) return false;
+      return true;
+    }
     return false;
   }
 
-  if (!data) return false;
+  if (!data || data.archived_at !== null) return false;
   return data.ai_enabled !== false;
 }
 
@@ -1426,17 +1434,20 @@ export async function retrieveWorkspaceContext(
     });
 
     if (!error && Array.isArray(data) && data.length > 0) {
-      chunks = (data as Array<Record<string, unknown>>).map((row) => ({
-        id: row.id as string,
-        project_id: (row.project_id as string | null) ?? null,
-        source_type: row.source_type as AiSourceType,
-        source_id: row.source_id as string,
-        task_id: (row.task_id as string | null) ?? null,
-        source_label: (row.source_label as string) || 'Project Source',
-        chunk_index: Number(row.chunk_index ?? 0),
-        content: (row.content as string) || '',
-        score: Number(row.score ?? 0),
-      }));
+      chunks = (data as Array<Record<string, unknown>>)
+        .map((row) => ({
+          id: row.id as string,
+          project_id: (row.project_id as string | null) ?? null,
+          source_type: row.source_type as AiSourceType,
+          source_id: row.source_id as string,
+          task_id: (row.task_id as string | null) ?? null,
+          source_label: (row.source_label as string) || 'Project Source',
+          chunk_index: Number(row.chunk_index ?? 0),
+          content: (row.content as string) || '',
+          score: Number(row.score ?? 0),
+        }))
+        // Defense-in-depth: strictly reject any row outside the caller's authorized project set
+        .filter((c) => c.project_id !== null && projectNameById.has(c.project_id));
     } else if (error && !isMissingAiTable(error)) {
       console.error('match_workspace_chunks rpc error:', error);
     }
