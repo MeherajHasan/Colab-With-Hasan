@@ -36,6 +36,7 @@ import { TaskDetailPanel } from '@/components/tasks/TaskDetailPanel';
 import { EditProjectModal } from '@/components/modals/EditProjectModal';
 import { AddCollaboratorModal } from '@/components/modals/AddCollaboratorModal';
 import { ActivityFeed } from '@/components/projects/ActivityFeed';
+import { ProjectFilesSection } from '@/components/projects/ProjectFilesSection';
 import { MeetingsPanel } from '@/components/meetings/MeetingsPanel';
 import { MeetingModal } from '@/components/meetings/MeetingModal';
 import {
@@ -43,6 +44,7 @@ import {
   deleteProject,
   removeCollaborator,
 } from '@/app/actions/projects';
+import { listProjectResources } from '@/app/actions/project-files';
 import { reorderTasks, toggleTaskSequential } from '@/app/actions/tasks';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
@@ -62,9 +64,18 @@ import {
   isSharedTask,
   isUserAssigned,
 } from '@/lib/task-assignees';
-import type { Profile, Project, ProjectMeeting, Task } from '@/lib/types';
+import type {
+  Profile,
+  Project,
+  ProjectFile,
+  ProjectMeeting,
+  StarredTaskAttachment,
+  Task,
+} from '@/lib/types';
 
 const EMPTY_MEETINGS: ProjectMeeting[] = [];
+const EMPTY_PROJECT_FILES: ProjectFile[] = [];
+const EMPTY_STARRED_ATTACHMENTS: StarredTaskAttachment[] = [];
 
 interface ProjectDetailContentProps {
   project: Project;
@@ -74,6 +85,8 @@ interface ProjectDetailContentProps {
   currentUser: Profile;
   allUsers: Profile[];
   initialMeetings?: ProjectMeeting[];
+  initialProjectFiles?: ProjectFile[];
+  initialStarredAttachments?: StarredTaskAttachment[];
 }
 
 export function ProjectDetailContent({
@@ -84,12 +97,23 @@ export function ProjectDetailContent({
   currentUser,
   allUsers,
   initialMeetings = EMPTY_MEETINGS,
+  initialProjectFiles = EMPTY_PROJECT_FILES,
+  initialStarredAttachments = EMPTY_STARRED_ATTACHMENTS,
 }: ProjectDetailContentProps) {
   const [taskList, setTaskList] = useState<Task[]>(tasks);
   const [prevTasksProp, setPrevTasksProp] = useState<Task[]>(tasks);
   const [meetings, setMeetings] = useState<ProjectMeeting[]>(initialMeetings);
   const [prevInitialMeetings, setPrevInitialMeetings] =
     useState<ProjectMeeting[]>(initialMeetings);
+  const [projectFiles, setProjectFiles] = useState<ProjectFile[]>(initialProjectFiles);
+  const [prevInitialProjectFiles, setPrevInitialProjectFiles] =
+    useState<ProjectFile[]>(initialProjectFiles);
+  const [starredAttachments, setStarredAttachments] = useState<StarredTaskAttachment[]>(
+    initialStarredAttachments
+  );
+  const [prevInitialStarredAttachments, setPrevInitialStarredAttachments] = useState<
+    StarredTaskAttachment[]
+  >(initialStarredAttachments);
   const propMeetingLink = project.meeting_link ?? null;
   const [meetingLink, setMeetingLink] = useState<string | null>(propMeetingLink);
   const [prevPropMeetingLink, setPrevPropMeetingLink] =
@@ -149,6 +173,18 @@ export function ProjectDetailContent({
   if (initialMeetings !== prevInitialMeetings) {
     setPrevInitialMeetings(initialMeetings);
     setMeetings(initialMeetings);
+  }
+
+  // Sync direct project files when server props refresh
+  if (initialProjectFiles !== prevInitialProjectFiles) {
+    setPrevInitialProjectFiles(initialProjectFiles);
+    setProjectFiles(initialProjectFiles);
+  }
+
+  // Sync starred task attachment highlights when server props refresh
+  if (initialStarredAttachments !== prevInitialStarredAttachments) {
+    setPrevInitialStarredAttachments(initialStarredAttachments);
+    setStarredAttachments(initialStarredAttachments);
   }
 
   // Sync permanent Meet link when server props refresh
@@ -286,7 +322,19 @@ export function ProjectDetailContent({
     setSelectedTask((prev) => (prev && prev.id === taskId ? { ...prev, ...updates } : prev));
   };
 
-  // Latest displayed task & meeting lists, readable from realtime callbacks without re-subscribing
+  const handleAttachmentStarToggled = useCallback(
+    (attachment: StarredTaskAttachment, starred: boolean) => {
+      setStarredAttachments((prev) => {
+        if (starred) {
+          return [attachment, ...prev.filter((item) => item.id !== attachment.id)];
+        }
+        return prev.filter((item) => item.id !== attachment.id);
+      });
+    },
+    []
+  );
+
+  // Latest displayed task, meeting & file lists, readable from realtime callbacks without re-subscribing
   const taskListRef = useRef<Task[]>(taskList);
   useEffect(() => {
     taskListRef.current = taskList;
@@ -296,6 +344,16 @@ export function ProjectDetailContent({
   useEffect(() => {
     meetingsRef.current = meetings;
   }, [meetings]);
+
+  const projectFilesRef = useRef<ProjectFile[]>(projectFiles);
+  useEffect(() => {
+    projectFilesRef.current = projectFiles;
+  }, [projectFiles]);
+
+  const starredAttachmentsRef = useRef<StarredTaskAttachment[]>(starredAttachments);
+  useEffect(() => {
+    starredAttachmentsRef.current = starredAttachments;
+  }, [starredAttachments]);
 
   // Real-time synchronization via Supabase channel.
   // Changes are collected for a short moment and the page refreshes once, and only if
@@ -505,13 +563,78 @@ export function ProjectDetailContent({
       )
       .subscribe();
 
+    // Separate channel for direct project files & starred task attachment highlights
+    let disposed = false;
+    let resourcesTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleResourcesRefresh = () => {
+      if (resourcesTimer) clearTimeout(resourcesTimer);
+      resourcesTimer = setTimeout(async () => {
+        resourcesTimer = null;
+        const res = await listProjectResources(project.id);
+        if (disposed || 'error' in res) return;
+        setProjectFiles(res.projectFiles);
+        setStarredAttachments(res.starredAttachments);
+      }, 250);
+    };
+
+    const resourcesChannel = supabase
+      .channel(`project-resources-${project.id}`)
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'project_files',
+          filter: `project_id=eq.${project.id}`,
+        },
+        scheduleResourcesRefresh
+      )
+      .on(
+        'postgres_changes',
+        { event: 'DELETE', schema: 'public', table: 'project_files' },
+        (payload) => {
+          const oldRow = payload.old as { id?: string; project_id?: string } | null;
+          const oldId = oldRow?.id;
+          const belongsToThisProject =
+            oldRow?.project_id === project.id ||
+            Boolean(oldId && projectFilesRef.current.some((f) => f.id === oldId));
+          if (belongsToThisProject) scheduleResourcesRefresh();
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'task_attachments',
+          filter: `project_id=eq.${project.id}`,
+        },
+        scheduleResourcesRefresh
+      )
+      .on(
+        'postgres_changes',
+        { event: 'DELETE', schema: 'public', table: 'task_attachments' },
+        (payload) => {
+          const oldRow = payload.old as { id?: string; project_id?: string } | null;
+          const oldId = oldRow?.id;
+          const belongsToThisProject =
+            oldRow?.project_id === project.id ||
+            Boolean(oldId && starredAttachmentsRef.current.some((a) => a.id === oldId));
+          if (belongsToThisProject) scheduleResourcesRefresh();
+        }
+      )
+      .subscribe();
+
     return () => {
+      disposed = true;
       if (timer) clearTimeout(timer);
+      if (resourcesTimer) clearTimeout(resourcesTimer);
       supabase.removeChannel(channel);
       supabase.removeChannel(commentsChannel);
       supabase.removeChannel(projectChannel);
       supabase.removeChannel(assigneesChannel);
       supabase.removeChannel(meetingsChannel);
+      supabase.removeChannel(resourcesChannel);
     };
   }, [project.id, router, currentUser.id]);
 
@@ -855,10 +978,6 @@ export function ProjectDetailContent({
               {project.name}
             </h1>
 
-            {project.description && (
-              <FormattedText content={project.description} className="mb-4" />
-            )}
-
             <div className="flex flex-wrap items-center gap-x-5 gap-y-2 pt-3 border-t border-hairline text-sm">
               <a
                 href={project.overleaf_link}
@@ -982,6 +1101,38 @@ export function ProjectDetailContent({
           </div>
         </div>
       </header>
+
+      {/* Project Description / Overview & Files Card */}
+      {(Boolean(project.description) ||
+        projectFiles.length > 0 ||
+        starredAttachments.length > 0 ||
+        (isOwner && !project.archived_at)) && (
+        <section
+          aria-label="Project overview and files"
+          className="rounded-[2px] border border-hairline bg-surface p-5 sm:p-6 mb-6"
+        >
+          {project.description && (
+            <FormattedText content={project.description} />
+          )}
+          <ProjectFilesSection
+            projectId={project.id}
+            isOwner={isOwner}
+            isArchived={Boolean(project.archived_at)}
+            projectFiles={projectFiles}
+            starredAttachments={starredAttachments}
+            onProjectFilesChange={setProjectFiles}
+            onStarredAttachmentsChange={setStarredAttachments}
+            hasDescription={Boolean(project.description)}
+            onOpenTask={(taskId) => {
+              const target = taskList.find((t) => t.id === taskId);
+              if (target) {
+                selectView('tasks');
+                setSelectedTask(target);
+              }
+            }}
+          />
+        </section>
+      )}
 
       {/* Live / Next Meeting Quick Banner (visible immediately on project page) */}
       {nowMs !== null && ongoingMeeting && (
@@ -1423,10 +1574,12 @@ export function ProjectDetailContent({
           members={members}
           currentUser={currentUser}
           projectId={project.id}
+          isArchived={Boolean(project.archived_at)}
           onClose={() => setSelectedTask(null)}
           onUpdateTask={handleUpdateTask}
           onToggleTask={handleToggleTask}
           onToggleSequential={handleToggleSequential}
+          onAttachmentStarToggled={handleAttachmentStarToggled}
         />
       )}
 

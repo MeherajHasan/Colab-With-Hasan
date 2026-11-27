@@ -535,21 +535,31 @@ export async function deleteProject(projectId: string) {
   try {
     const { admin } = await requireOwner();
 
-    // Attachment files of the whole project (removed from Storage after the delete)
-    const attachmentPaths = await collectAttachmentPaths(admin, { projectId });
+    // Collect all task attachments + direct project files (removed from Storage after the delete)
+    const [attachmentPaths, projectFilesRes] = await Promise.all([
+      collectAttachmentPaths(admin, { projectId }),
+      admin.from('project_files').select('storage_path').eq('project_id', projectId),
+    ]);
+    const projectFilePaths =
+      projectFilesRes.error || !projectFilesRes.data
+        ? []
+        : projectFilesRes.data
+            .map((row) => row.storage_path)
+            .filter((p): p is string => typeof p === 'string' && p.length > 0);
+    const storagePathsToRemove = [...new Set([...attachmentPaths, ...projectFilePaths])];
 
     const { error } = await admin.from('projects').delete().eq('id', projectId);
 
     if (error) return { error: error.message };
 
-    if (attachmentPaths.length) {
-      after(() => removeAttachmentFiles(admin, attachmentPaths));
+    if (storagePathsToRemove.length) {
+      after(() => removeAttachmentFiles(createAdminClient(), storagePathsToRemove));
     }
 
     revalidatePath('/dashboard');
     return { success: true };
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error('deleteProject error:', err);
-    return { error: err.message || 'Failed to delete project.' };
+    return { error: err instanceof Error ? err.message : 'Failed to delete project.' };
   }
 }

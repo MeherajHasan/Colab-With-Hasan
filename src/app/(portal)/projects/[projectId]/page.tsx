@@ -4,7 +4,13 @@ import { redirect, notFound } from 'next/navigation';
 import { ProjectDetailContent } from './ProjectDetailContent';
 import { isSupabaseConfigured } from '@/lib/supabase/config';
 import { fetchTaskAssigneesMap } from '@/lib/task-assignees-server';
-import type { Profile, ProjectMeeting } from '@/lib/types';
+import type {
+  Profile,
+  ProjectFile,
+  ProjectMeeting,
+  StarredTaskAttachment,
+  TaskAttachment,
+} from '@/lib/types';
 import {
   mockProjects,
   mockProjectMembers,
@@ -99,6 +105,8 @@ export default async function ProjectDetailPage({
         currentUser={mockOwnerProfile}
         allUsers={mockAllProfiles}
         initialMeetings={[]}
+        initialProjectFiles={[]}
+        initialStarredAttachments={[]}
       />
     );
   }
@@ -121,6 +129,8 @@ export default async function ProjectDetailPage({
     allProfilesRes,
     commentCountsRes,
     meetingsRes,
+    projectFilesRes,
+    starredAttachmentsRes,
   ] = await Promise.all([
     admin.from('profiles').select('*').eq('id', user.id).single(),
     admin.from('projects').select('*').eq('id', projectId).single(),
@@ -148,6 +158,20 @@ export default async function ProjectDetailPage({
       .eq('project_id', projectId)
       .order('starts_at', { ascending: false })
       .limit(100),
+    admin
+      .from('project_files')
+      .select('*')
+      .eq('project_id', projectId)
+      .order('created_at', { ascending: false })
+      .limit(100),
+    admin
+      .from('task_attachments')
+      .select('*')
+      .eq('project_id', projectId)
+      .eq('is_starred', true)
+      .order('starred_at', { ascending: false, nullsFirst: false })
+      .order('created_at', { ascending: false })
+      .limit(100),
   ]);
 
   const profile = profileRes.data;
@@ -157,8 +181,9 @@ export default async function ProjectDetailPage({
   // Clean "not found" for unauthorized access — don't leak that the project exists
   if (!project) notFound();
 
-  // Check access: must be owner or project member
+  // Check access: must be owner or active member of a non-archived project
   if (!profile.is_owner && project.owner_id !== user.id) {
+    if (project.archived_at !== null) notFound();
     const isMember = (membershipsRes.data || []).some((m) => m.user_id === user.id);
     if (!isMember) notFound();
   }
@@ -206,6 +231,63 @@ export default async function ProjectDetailPage({
     ? []
     : ((meetingsRes.data ?? []) as ProjectMeeting[]);
 
+  const rawProjectFiles: ProjectFile[] = projectFilesRes.error
+    ? []
+    : ((projectFilesRes.data ?? []) as ProjectFile[]);
+  const rawStarredAttachments: TaskAttachment[] = starredAttachmentsRes.error
+    ? []
+    : ((starredAttachmentsRes.data ?? []) as TaskAttachment[]);
+
+  // Build uploader display name lookup from already-loaded profiles, plus a fallback query for inactive/missing uploaders
+  const profileNameById = new Map<string, string>();
+  if (profile.id && profile.display_name) {
+    profileNameById.set(profile.id as string, profile.display_name as string);
+  }
+  for (const p of (allProfilesRes.data ?? []) as Profile[]) {
+    if (p.id && p.display_name) profileNameById.set(p.id, p.display_name);
+  }
+  for (const m of members) {
+    if (m.id && m.display_name) profileNameById.set(m.id, m.display_name);
+  }
+
+  const missingUploaderIds = [
+    ...new Set(
+      [
+        ...rawProjectFiles.map((f) => f.uploaded_by),
+        ...rawStarredAttachments.map((a) => a.uploaded_by),
+      ].filter((id): id is string => typeof id === 'string' && id.length > 0 && !profileNameById.has(id))
+    ),
+  ];
+
+  if (missingUploaderIds.length > 0) {
+    const { data: extraProfiles } = await admin
+      .from('profiles')
+      .select('id, display_name')
+      .in('id', missingUploaderIds);
+    for (const p of (extraProfiles ?? []) as Array<{ id: string; display_name: string | null }>) {
+      if (p.display_name) profileNameById.set(p.id, p.display_name);
+    }
+  }
+
+  const taskTitleById = new Map<string, string>();
+  for (const t of rawTasks as Array<{ id: string; title: string | null }>) {
+    if (t.id && t.title) taskTitleById.set(t.id, t.title);
+  }
+
+  const initialProjectFiles: ProjectFile[] = rawProjectFiles.map((file) => ({
+    ...file,
+    uploader_name: file.uploaded_by ? (profileNameById.get(file.uploaded_by) ?? null) : null,
+  }));
+
+  const initialStarredAttachments: StarredTaskAttachment[] = rawStarredAttachments.map((att) => ({
+    ...att,
+    is_starred: true,
+    starred_at: att.starred_at ?? null,
+    starred_by: att.starred_by ?? null,
+    uploader_name: att.uploaded_by ? (profileNameById.get(att.uploaded_by) ?? null) : null,
+    task_title: taskTitleById.get(att.task_id) ?? 'Task',
+  }));
+
   return (
     <ProjectDetailContent
       project={project}
@@ -215,6 +297,8 @@ export default async function ProjectDetailPage({
       currentUser={profile}
       allUsers={allUsers}
       initialMeetings={meetings}
+      initialProjectFiles={initialProjectFiles}
+      initialStarredAttachments={initialStarredAttachments}
     />
   );
 }

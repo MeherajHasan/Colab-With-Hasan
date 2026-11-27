@@ -53,6 +53,19 @@ const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024; // 10 MB pre-download guard
 const MAX_CHUNKS_PER_SOURCE = 30;
 const REINDEX_CONCURRENCY = 3;
 
+/** Detects missing `project_files` table errors so RAG gracefully degrades pre-migration. */
+function isMissingProjectFilesTable(
+  error: { code?: string; message?: string } | null | undefined
+): boolean {
+  if (!error) return false;
+  if (error.code === '42P01' || error.code === 'PGRST205') return true;
+  const msg = (error.message ?? '').toLowerCase();
+  return (
+    msg.includes('project_files') &&
+    (msg.includes('does not exist') || msg.includes('could not find'))
+  );
+}
+
 /**
  * Splits text into paragraph/sentence-aware chunks with overlap.
  * Caps output at 30 chunks per source so a single large file cannot exhaust free embeddings.
@@ -523,6 +536,86 @@ export async function indexAttachmentById(
   return indexAttachmentByIdInternal(admin, attachmentId);
 }
 
+async function indexProjectFileByIdInternal(
+  admin: Admin,
+  projectFileId: string,
+  circuitState?: EmbeddingCircuitState
+): Promise<{ chunksWritten: number; migrationMissing?: boolean }> {
+  const { data: projectFile, error } = await admin
+    .from('project_files')
+    .select('id, project_id, file_name, storage_path, size_bytes, mime_type')
+    .eq('id', projectFileId)
+    .maybeSingle();
+
+  if (error) {
+    if (!isMissingProjectFilesTable(error)) {
+      console.error('[Lumi AI] indexProjectFileByIdInternal query error:', error);
+    }
+    return { chunksWritten: 0 };
+  }
+
+  if (!projectFile) {
+    return { chunksWritten: 0 };
+  }
+
+  // Pre-download size guard so oversized files never get pulled into serverless memory
+  if (typeof projectFile.size_bytes === 'number' && projectFile.size_bytes > MAX_ATTACHMENT_BYTES) {
+    return { chunksWritten: 0 };
+  }
+
+  const projectId = projectFile.project_id as string;
+  const fileName = (projectFile.file_name as string) || 'project-file';
+  const mimeType = (projectFile.mime_type as string | null) ?? null;
+
+  if (!(await isProjectAiEnabled(admin, projectId))) {
+    return { chunksWritten: 0 };
+  }
+
+  if (!isExtractableFile(fileName, mimeType)) {
+    return { chunksWritten: 0 };
+  }
+
+  const { data: blob, error: downloadError } = await admin.storage
+    .from(ATTACHMENT_BUCKET)
+    .download(projectFile.storage_path as string);
+
+  if (downloadError || !blob) {
+    return { chunksWritten: 0 };
+  }
+
+  // Re-verify actual downloaded blob size before buffering into memory
+  if (blob.size > MAX_ATTACHMENT_BYTES) {
+    return { chunksWritten: 0 };
+  }
+
+  const buffer = Buffer.from(await blob.arrayBuffer());
+  const extracted = await extractTextFromBuffer(buffer, fileName, mimeType);
+  if (!extracted) {
+    await deleteSourceChunks(admin, 'attachment', projectFile.id as string);
+    return { chunksWritten: 0 };
+  }
+
+  const fullText = `Project File: ${fileName}\nAttached directly to Project Description\n\n${extracted}`;
+
+  return upsertSourceChunks(admin, {
+    projectId,
+    sourceType: 'attachment',
+    sourceId: projectFile.id as string,
+    taskId: null,
+    sourceLabel: `Project file: ${fileName}`,
+    text: fullText,
+    circuitState,
+  });
+}
+
+/** Downloads an extractable direct project file from Supabase Storage and indexes its text chunks. */
+export async function indexProjectFileById(
+  admin: Admin,
+  projectFileId: string
+): Promise<void> {
+  await indexProjectFileByIdInternal(admin, projectFileId);
+}
+
 async function runWithConcurrency<T>(
   items: T[],
   concurrency: number,
@@ -654,6 +747,26 @@ export async function reindexProjectKnowledge(
     .filter((a) => isExtractableFile((a.file_name as string) || '', (a.mime_type as string | null) ?? null))
     .map((a) => a.id as string);
 
+  let projectFileIds: string[] = [];
+  let projectFilesQueryFailed = false;
+  const { data: projectFiles, error: projectFilesErr } = await admin
+    .from('project_files')
+    .select('id, file_name, mime_type')
+    .eq('project_id', projectId)
+    .order('created_at', { ascending: true });
+
+  if (projectFilesErr) {
+    if (!isMissingProjectFilesTable(projectFilesErr)) {
+      projectFilesQueryFailed = true;
+    }
+  } else {
+    projectFileIds = (projectFiles ?? [])
+      .filter((pf) =>
+        isExtractableFile((pf.file_name as string) || '', (pf.mime_type as string | null) ?? null)
+      )
+      .map((pf) => pf.id as string);
+  }
+
   const circuitState: EmbeddingCircuitState = { skipEmbeddings: false };
 
   let tasksIndexed = 0;
@@ -680,6 +793,16 @@ export async function reindexProjectKnowledge(
     }
   });
 
+  // Prioritize direct project files first since they are key project-level resources
+  await runWithConcurrency(projectFileIds, REINDEX_CONCURRENCY, async (pfid) => {
+    const res = await indexProjectFileByIdInternal(admin, pfid, circuitState);
+    if (res.migrationMissing) sawMigrationMissing = true;
+    if (res.chunksWritten > 0) {
+      attachmentsIndexed++;
+      totalChunks += res.chunksWritten;
+    }
+  });
+
   await runWithConcurrency(attachmentIds, REINDEX_CONCURRENCY, async (aid) => {
     const res = await indexAttachmentByIdInternal(admin, aid, circuitState);
     if (res.migrationMissing) sawMigrationMissing = true;
@@ -699,13 +822,13 @@ export async function reindexProjectKnowledge(
     };
   }
 
-  if (!tasksErr && !commentsQueryFailed && !attachmentsErr) {
+  if (!tasksErr && !commentsQueryFailed && !attachmentsErr && !projectFilesQueryFailed) {
     await pruneOrphanedProjectChunks(
       admin,
       projectId,
       new Set(taskIds),
       new Set(commentIds),
-      new Set(attachmentIds)
+      new Set([...projectFileIds, ...attachmentIds])
     );
   }
 
@@ -871,6 +994,64 @@ async function fallbackRetrieveLiveContext(
         score: 0.08 + keywordOverlapScore(queryTokens, content),
       });
     }
+  }
+
+  const { data: projectFiles, error: projectFilesErr } = await admin
+    .from('project_files')
+    .select('id, file_name, mime_type, created_at')
+    .eq('project_id', opts.projectId)
+    .order('created_at', { ascending: false })
+    .limit(20);
+
+  if (!projectFilesErr) {
+    for (const pf of projectFiles ?? []) {
+      const fileName = (pf.file_name as string) || 'project-file';
+      const content = `Project File: ${fileName}\nAttached directly to Project Description`;
+
+      candidates.push({
+        id: `live-project-file-${pf.id as string}`,
+        source_type: 'attachment',
+        source_id: pf.id as string,
+        task_id: null,
+        source_label: `Project file: ${fileName}`,
+        chunk_index: 0,
+        content,
+        score: 0.075 + keywordOverlapScore(queryTokens, content),
+      });
+    }
+  } else if (!isMissingProjectFilesTable(projectFilesErr)) {
+    console.error('[Lumi AI] fallbackRetrieveLiveContext project_files error:', projectFilesErr);
+  }
+
+  let attachmentsQuery = admin
+    .from('task_attachments')
+    .select('id, task_id, file_name, mime_type, created_at')
+    .eq('project_id', opts.projectId)
+    .order('created_at', { ascending: false })
+    .limit(20);
+
+  if (safeTaskId) {
+    attachmentsQuery = attachmentsQuery.eq('task_id', safeTaskId);
+  }
+
+  const { data: taskAttachments } = await attachmentsQuery;
+
+  for (const a of taskAttachments ?? []) {
+    const tid = a.task_id as string;
+    const fileName = (a.file_name as string) || 'attachment';
+    const taskTitle = taskMap.get(tid) || 'Task';
+    const content = `Attachment File: ${fileName}\nAttached to Task: ${taskTitle}`;
+
+    candidates.push({
+      id: `live-attachment-${a.id as string}`,
+      source_type: 'attachment',
+      source_id: a.id as string,
+      task_id: tid,
+      source_label: `Attachment: ${fileName}`,
+      chunk_index: 0,
+      content,
+      score: 0.07 + keywordOverlapScore(queryTokens, content),
+    });
   }
 
   candidates.sort((a, b) => b.score - a.score);
@@ -1151,6 +1332,40 @@ async function fallbackRetrieveWorkspaceLiveContext(
     }
   }
 
+  const { data: projectFiles, error: projectFilesErr } = await admin
+    .from('project_files')
+    .select('id, project_id, file_name, mime_type, created_at')
+    .in('project_id', opts.projectIds)
+    .order('created_at', { ascending: false })
+    .limit(25);
+
+  if (!projectFilesErr) {
+    for (const pf of projectFiles ?? []) {
+      const pid = pf.project_id as string;
+      const projName = opts.projectNameById.get(pid);
+      if (!projName) continue;
+      const fileName = (pf.file_name as string) || 'project-file';
+      const content = `Project: ${projName}\nProject File: ${fileName}\nAttached directly to Project Description`;
+
+      candidates.push({
+        id: `live-ws-project-file-${pf.id as string}`,
+        project_id: pid,
+        source_type: 'attachment',
+        source_id: pf.id as string,
+        task_id: null,
+        source_label: `Project file: ${fileName}`,
+        chunk_index: 0,
+        content,
+        score: 0.075 + keywordOverlapScore(queryTokens, content),
+      });
+    }
+  } else if (!isMissingProjectFilesTable(projectFilesErr)) {
+    console.error(
+      '[Lumi AI] fallbackRetrieveWorkspaceLiveContext project_files error:',
+      projectFilesErr
+    );
+  }
+
   const { data: attachments } = await admin
     .from('task_attachments')
     .select('id, project_id, task_id, file_name, mime_type, created_at')
@@ -1221,29 +1436,36 @@ export async function retrieveWorkspaceContext(
       : getWorkspaceChunkCounts(admin, projectIds).then((c) => c.totalChunks);
 
   // Run snapshot DB queries in parallel; skip Gemini embedding call completely if 0 chunks are indexed
-  const [totalIndexedCount, tasksRes, attachmentsRes, membersRes] = await Promise.all([
-    totalChunksPromise,
-    admin
-      .from('tasks')
-      .select(
-        'id, project_id, assigned_to, title, status, due_date, is_sequential, completed_at, completed_by, created_at, updated_at'
-      )
-      .in('project_id', projectIds)
-      .order('status', { ascending: false })
-      .order('due_date', { ascending: true, nullsFirst: false })
-      .order('updated_at', { ascending: false })
-      .limit(500),
-    admin
-      .from('task_attachments')
-      .select('id, project_id, task_id, file_name, created_at')
-      .in('project_id', projectIds)
-      .order('created_at', { ascending: false })
-      .limit(25),
-    admin
-      .from('project_members')
-      .select('project_id, user_id')
-      .in('project_id', projectIds),
-  ]);
+  const [totalIndexedCount, tasksRes, attachmentsRes, projectFilesRes, membersRes] =
+    await Promise.all([
+      totalChunksPromise,
+      admin
+        .from('tasks')
+        .select(
+          'id, project_id, assigned_to, title, status, due_date, is_sequential, completed_at, completed_by, created_at, updated_at'
+        )
+        .in('project_id', projectIds)
+        .order('status', { ascending: false })
+        .order('due_date', { ascending: true, nullsFirst: false })
+        .order('updated_at', { ascending: false })
+        .limit(500),
+      admin
+        .from('task_attachments')
+        .select('id, project_id, task_id, file_name, created_at')
+        .in('project_id', projectIds)
+        .order('created_at', { ascending: false })
+        .limit(25),
+      admin
+        .from('project_files')
+        .select('id, project_id, file_name, created_at')
+        .in('project_id', projectIds)
+        .order('created_at', { ascending: false })
+        .limit(25),
+      admin
+        .from('project_members')
+        .select('project_id, user_id')
+        .in('project_id', projectIds),
+    ]);
 
   const queryEmbedding =
     totalIndexedCount > 0 ? await generateEmbedding(opts.query, 'RETRIEVAL_QUERY') : null;
@@ -1349,11 +1571,36 @@ export async function retrieveWorkspaceContext(
     }
   }
 
-  const recentFiles = (attachmentsRes.data ?? []).map((a) => {
-    const projName = projectNameById.get(a.project_id as string) || 'Project';
-    const taskTitle = taskTitleById.get(a.task_id as string) || 'Task';
-    return `- [${projName}] ${a.file_name as string} (on task "${taskTitle}", uploaded ${((a.created_at as string) || '').slice(0, 10)})`;
-  });
+  if (projectFilesRes.error && !isMissingProjectFilesTable(projectFilesRes.error)) {
+    console.error('[Lumi AI] retrieveWorkspaceContext project_files error:', projectFilesRes.error);
+  }
+  const safeProjectFiles = projectFilesRes.error ? [] : (projectFilesRes.data ?? []);
+
+  const recentFiles = [
+    ...safeProjectFiles
+      .filter((pf) => projectNameById.has(pf.project_id as string))
+      .map((pf) => {
+        const projName = projectNameById.get(pf.project_id as string) || 'Project';
+        const createdAt = (pf.created_at as string) || '';
+        return {
+          createdAt,
+          line: `- [${projName}] ${pf.file_name as string} (project description file, uploaded ${createdAt.slice(0, 10)})`,
+        };
+      }),
+    ...(attachmentsRes.data ?? [])
+      .filter((a) => projectNameById.has(a.project_id as string))
+      .map((a) => {
+        const projName = projectNameById.get(a.project_id as string) || 'Project';
+        const taskTitle = taskTitleById.get(a.task_id as string) || 'Task';
+        const createdAt = (a.created_at as string) || '';
+        return {
+          createdAt,
+          line: `- [${projName}] ${a.file_name as string} (on task "${taskTitle}", uploaded ${createdAt.slice(0, 10)})`,
+        };
+      }),
+  ]
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .map((entry) => entry.line);
 
   const taskCountsByProject = new Map<string, { total: number; completed: number; pending: number }>();
   for (const pid of projectIds) {

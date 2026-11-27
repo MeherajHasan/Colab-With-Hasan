@@ -43,7 +43,7 @@ import {
   isUserAssigned,
 } from '@/lib/task-assignees';
 import { useRouter } from 'next/navigation';
-import type { Profile, Task, Comment } from '@/lib/types';
+import type { Profile, Task, Comment, StarredTaskAttachment } from '@/lib/types';
 
 interface TaskDetailPanelProps {
   task: Task;
@@ -59,6 +59,8 @@ interface TaskDetailPanelProps {
     options?: { targetUserId?: string; overrideAll?: boolean }
   ) => void;
   onToggleSequential?: (taskId: string, isSequential: boolean) => void;
+  onAttachmentStarToggled?: (attachment: StarredTaskAttachment, starred: boolean) => void;
+  isArchived?: boolean;
 }
 
 export function TaskDetailPanel({
@@ -71,6 +73,8 @@ export function TaskDetailPanel({
   onUpdateTask,
   onToggleTask,
   onToggleSequential,
+  onAttachmentStarToggled,
+  isArchived = false,
 }: TaskDetailPanelProps) {
   const [currentTitle, setCurrentTitle] = useState(task.title);
   const [currentDesc, setCurrentDesc] = useState(task.description || '');
@@ -799,6 +803,8 @@ export function TaskDetailPanel({
               currentUserId={currentUser.id}
               isOwner={isOwner}
               canUpload={canComment}
+              isArchived={isArchived}
+              onStarToggled={onAttachmentStarToggled}
             />
 
             {/* Comments */}

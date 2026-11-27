@@ -167,6 +167,27 @@ export interface TaskAttachment {
   size_bytes: number;
   mime_type: string | null;
   created_at: string;
+  /** True when highlighted/starred into the project description by the Owner */
+  is_starred?: boolean;
+  starred_at?: string | null;
+  starred_by?: string | null;
+}
+
+export interface ProjectFile {
+  id: string;
+  project_id: string;
+  uploaded_by: string | null;
+  file_name: string;
+  storage_path: string;
+  size_bytes: number;
+  mime_type: string | null;
+  created_at: string;
+  uploader_name?: string | null;
+}
+
+export interface StarredTaskAttachment extends TaskAttachment {
+  uploader_name: string | null;
+  task_title: string;
 }
 
 /** What happened, for the per-project activity history. */
@@ -188,6 +209,10 @@ export type ActivityAction =
   | 'comment_added'
   | 'attachment_added'
   | 'attachment_removed'
+  | 'attachment_starred'
+  | 'attachment_unstarred'
+  | 'project_file_added'
+  | 'project_file_removed'
   | 'meeting_scheduled'
   | 'meeting_updated'
   | 'meeting_deleted';

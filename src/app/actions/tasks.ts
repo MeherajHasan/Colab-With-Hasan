@@ -1764,9 +1764,46 @@ export async function deleteTask(taskId: string) {
       return { error: 'You no longer have access to this project.' };
     }
 
+    const { data: projectRow } = await admin
+      .from('projects')
+      .select('archived_at')
+      .eq('id', task.project_id)
+      .maybeSingle();
+
+    if (projectRow?.archived_at) {
+      return { error: 'Archived projects cannot be modified.' };
+    }
+
     // Attachment files of the task and its subtasks (removed from Storage after the delete)
     const { data: subtaskRows } = await admin.from('tasks').select('id').eq('parent_task_id', taskId);
     const deletedTaskIds = [taskId, ...(subtaskRows ?? []).map((r) => r.id as string)];
+
+    // Protect Owner-starred attachments: collaborators cannot bypass star protection by deleting the task
+    if (!isOwner) {
+      const { data: starredRows, error: starredErr } = await admin
+        .from('task_attachments')
+        .select('id')
+        .in('task_id', deletedTaskIds)
+        .eq('is_starred', true)
+        .limit(1);
+
+      const missingStarCol =
+        starredErr?.code === '42703' ||
+        starredErr?.code === 'PGRST204' ||
+        starredErr?.code === '42P01' ||
+        starredErr?.code === 'PGRST205';
+
+      if (starredErr && !missingStarCol) {
+        return { error: 'Could not verify task attachments before deleting.' };
+      }
+      if (!missingStarCol && (starredRows ?? []).length > 0) {
+        return {
+          error:
+            'This task contains a file starred in the project description by the Principal and can only be deleted by the Principal.',
+        };
+      }
+    }
+
     const attachmentPaths = await collectAttachmentPaths(admin, {
       taskIds: deletedTaskIds,
     });

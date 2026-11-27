@@ -13,6 +13,8 @@ import {
   Loader2,
   Upload,
   X,
+  Star,
+  Lock,
 } from 'lucide-react';
 import {
   createAttachmentUpload,
@@ -20,13 +22,26 @@ import {
   listAttachments,
   getAttachmentDownloadUrl,
   deleteAttachment,
+  toggleAttachmentStar,
 } from '@/app/actions/attachments';
 import { createClient } from '@/lib/supabase/client';
 import { isSupabaseConfigured } from '@/lib/supabase/config';
+import type { StarredTaskAttachment } from '@/lib/types';
 
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
 const MAX_ATTACHMENTS = 20;
 const BUCKET = 'task-attachments';
+
+const SHORT_DATE_FMT = new Intl.DateTimeFormat('en-GB', {
+  day: 'numeric',
+  month: 'short',
+});
+
+const FULL_DATE_FMT = new Intl.DateTimeFormat('en-GB', {
+  day: 'numeric',
+  month: 'short',
+  year: 'numeric',
+});
 
 type ListResult = Awaited<ReturnType<typeof listAttachments>>;
 type Attachment = Extract<ListResult, { attachments: unknown }>['attachments'][number];
@@ -37,6 +52,8 @@ interface TaskAttachmentsProps {
   currentUserId: string;
   isOwner: boolean;
   canUpload: boolean;
+  isArchived?: boolean;
+  onStarToggled?: (attachment: StarredTaskAttachment, starred: boolean) => void;
 }
 
 function formatSize(bytes: number) {
@@ -45,16 +62,16 @@ function formatSize(bytes: number) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function relativeTime(iso: string) {
-  const diff = Date.now() - new Date(iso).getTime();
-  const min = Math.round(diff / 60000);
-  if (min < 1) return 'just now';
-  if (min < 60) return `${min}m ago`;
-  const h = Math.round(min / 60);
-  if (h < 24) return `${h}h ago`;
-  const d = Math.round(h / 24);
-  if (d < 7) return `${d}d ago`;
-  return new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+function formatShortDate(iso: string) {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  return SHORT_DATE_FMT.format(date);
+}
+
+function formatFullDate(iso: string) {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  return FULL_DATE_FMT.format(date);
 }
 
 function iconFor(name: string, mime: string | null) {
@@ -66,15 +83,42 @@ function iconFor(name: string, mime: string | null) {
   return FileIcon;
 }
 
-export function TaskAttachments({ taskId, currentUserId, isOwner, canUpload }: TaskAttachmentsProps) {
+export function TaskAttachments({
+  taskId,
+  currentUserId,
+  isOwner,
+  canUpload,
+  isArchived = false,
+  onStarToggled,
+}: TaskAttachmentsProps) {
+  const effectiveCanUpload = canUpload && !isArchived;
+  const canStar = isOwner && !isArchived;
+
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [loading, setLoading] = useState(true);
   const [uploadingName, setUploadingName] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const [busyKeys, setBusyKeys] = useState<Set<string>>(() => new Set());
   const inputRef = useRef<HTMLInputElement>(null);
+
+  const addBusyKey = (key: string) => {
+    setBusyKeys((prev) => {
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+  };
+
+  const removeBusyKey = (key: string) => {
+    setBusyKeys((prev) => {
+      if (!prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.delete(key);
+      return next;
+    });
+  };
 
   const attachmentsRef = useRef(attachments);
   useEffect(() => {
@@ -117,6 +161,7 @@ export function TaskAttachments({ taskId, currentUserId, isOwner, canUpload }: T
     const channel = supabase
       .channel(`task-attachments-${taskId}`)
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'task_attachments', filter: `task_id=eq.${taskId}` }, reload)
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'task_attachments', filter: `task_id=eq.${taskId}` }, reload)
       // Delete events can't be filtered, so only react if the file is shown here
       .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'task_attachments' }, (payload) => {
         const deletedId = (payload.old as { id?: string } | null)?.id;
@@ -158,7 +203,8 @@ export function TaskAttachments({ taskId, currentUserId, isOwner, canUpload }: T
 
   async function handleFiles(list: FileList | File[] | null) {
     const files = Array.from(list ?? []);
-    if (files.length === 0 || uploadingName) return;
+    if (inputRef.current) inputRef.current.value = '';
+    if (!effectiveCanUpload || files.length === 0 || uploadingName) return;
     setError(null);
 
     const room = MAX_ATTACHMENTS - attachmentsRef.current.length;
@@ -180,29 +226,117 @@ export function TaskAttachments({ taskId, currentUserId, isOwner, canUpload }: T
     }
     setUploadingName(null);
     if (errors.length) setError(errors.join(' '));
-    if (inputRef.current) inputRef.current.value = '';
   }
 
-  async function handleDownload(id: string) {
-    setBusyId(id);
+  async function handleDownload(id: string, fileName: string) {
+    const key = `dl-${id}`;
+    addBusyKey(key);
     setError(null);
-    const res = await getAttachmentDownloadUrl(id);
-    setBusyId(null);
-    if ('error' in res) {
-      setError(res.error);
-      return;
+    try {
+      const res = await getAttachmentDownloadUrl(id);
+      if ('error' in res) {
+        setError(res.error);
+        return;
+      }
+      const link = document.createElement('a');
+      link.href = res.url;
+      link.download = fileName;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    } catch {
+      setError(`Could not download "${fileName}". Please try again.`);
+    } finally {
+      removeBusyKey(key);
     }
-    window.location.assign(res.url);
+  }
+
+  async function handleToggleStar(att: Attachment) {
+    const key = `star-${att.id}`;
+    if (!canStar || busyKeys.has(key)) return;
+    const nextStarred = !att.is_starred;
+    const prevStarred = Boolean(att.is_starred);
+    const prevStarredAt = att.starred_at ?? null;
+    const prevStarredBy = att.starred_by ?? null;
+
+    addBusyKey(key);
+    setError(null);
+
+    // Immediate optimistic state update
+    setAttachments((prev) =>
+      prev.map((item) =>
+        item.id === att.id
+          ? {
+              ...item,
+              is_starred: nextStarred,
+              starred_at: nextStarred ? new Date().toISOString() : null,
+              starred_by: nextStarred ? currentUserId : null,
+            }
+          : item
+      )
+    );
+
+    const revert = () => {
+      setAttachments((prev) =>
+        prev.map((item) =>
+          item.id === att.id
+            ? {
+                ...item,
+                is_starred: prevStarred,
+                starred_at: prevStarredAt,
+                starred_by: prevStarredBy,
+              }
+            : item
+        )
+      );
+    };
+
+    try {
+      const res = await toggleAttachmentStar(att.id, nextStarred);
+      if ('error' in res) {
+        revert();
+        setError(res.error);
+        return;
+      }
+
+      setAttachments((prev) =>
+        prev.map((item) =>
+          item.id === att.id
+            ? {
+                ...item,
+                is_starred: res.attachment.is_starred,
+                starred_at: res.attachment.starred_at,
+                starred_by: res.attachment.starred_by,
+              }
+            : item
+        )
+      );
+      onStarToggled?.(res.attachment, nextStarred);
+    } catch {
+      revert();
+      setError('Could not update star status. Please try again.');
+    } finally {
+      removeBusyKey(key);
+    }
   }
 
   async function handleDelete(id: string) {
-    setBusyId(id);
+    if (isArchived) return;
+    const key = `del-${id}`;
+    addBusyKey(key);
     setError(null);
-    const res = await deleteAttachment(id);
-    setBusyId(null);
-    setConfirmDeleteId(null);
-    if ('error' in res) setError(res.error);
-    else setAttachments((prev) => prev.filter((a) => a.id !== id));
+    try {
+      const res = await deleteAttachment(id);
+      if ('error' in res) setError(res.error);
+      else setAttachments((prev) => prev.filter((a) => a.id !== id));
+    } catch {
+      setError('Could not delete attachment. Please try again.');
+    } finally {
+      removeBusyKey(key);
+      setConfirmDeleteId(null);
+    }
   }
 
   const atLimit = attachments.length >= MAX_ATTACHMENTS;
@@ -210,15 +344,16 @@ export function TaskAttachments({ taskId, currentUserId, isOwner, canUpload }: T
   return (
     <div
       onDragOver={(e) => {
-        if (!canUpload) return;
+        if (!effectiveCanUpload || !e.dataTransfer.types.includes('Files')) return;
         e.preventDefault();
         setDragOver(true);
       }}
       onDragLeave={(e) => {
+        if (!effectiveCanUpload) return;
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOver(false);
       }}
       onDrop={(e) => {
-        if (!canUpload) return;
+        if (!effectiveCanUpload || !e.dataTransfer.types.includes('Files')) return;
         e.preventDefault();
         setDragOver(false);
         handleFiles(e.dataTransfer.files);
@@ -227,7 +362,7 @@ export function TaskAttachments({ taskId, currentUserId, isOwner, canUpload }: T
     >
       <div className="flex items-center justify-between gap-2 mb-2.5">
         <span className="section-label !mb-0">Attachments ({attachments.length})</span>
-        {canUpload && (
+        {effectiveCanUpload && (
           <>
             <input
               ref={inputRef}
@@ -272,7 +407,7 @@ export function TaskAttachments({ taskId, currentUserId, isOwner, canUpload }: T
       {loading ? (
         <div className="text-center py-3 font-display text-slate text-xs">Loading attachments…</div>
       ) : attachments.length === 0 ? (
-        canUpload ? (
+        effectiveCanUpload ? (
           <button
             type="button"
             onClick={() => inputRef.current?.click()}
@@ -289,56 +424,109 @@ export function TaskAttachments({ taskId, currentUserId, isOwner, canUpload }: T
         <ul className="space-y-1.5">
           {attachments.map((a) => {
             const Icon = iconFor(a.file_name, a.mime_type);
-            const canDelete = isOwner || a.uploaded_by === currentUserId;
+            const isStarred = Boolean(a.is_starred);
+            const canDelete = !isArchived && (isOwner || (a.uploaded_by === currentUserId && !isStarred));
+            const isProtectedByStar = !isArchived && !isOwner && a.uploaded_by === currentUserId && isStarred;
             const confirming = confirmDeleteId === a.id;
-            const busy = busyId === a.id;
+            const downloading = busyKeys.has(`dl-${a.id}`);
+            const deleting = busyKeys.has(`del-${a.id}`);
+            const starring = busyKeys.has(`star-${a.id}`);
+            const dateLabel = formatShortDate(a.created_at);
             return (
               <li
                 key={a.id}
                 className="flex items-center gap-3 px-3 py-2 rounded-[2px] bg-paper border border-hairline"
               >
-                <div className="w-8 h-8 rounded-[2px] border border-hairline bg-surface text-signal flex items-center justify-center shrink-0">
+                <div
+                  className={`w-8 h-8 rounded-[2px] border flex items-center justify-center shrink-0 ${
+                    isStarred
+                      ? 'border-status-pending/30 bg-status-pending-bg text-status-pending'
+                      : 'border-hairline bg-surface text-signal'
+                  }`}
+                >
                   <Icon size={15} />
                 </div>
                 <div className="min-w-0 flex-1">
                   <p className="font-display text-sm text-ink truncate" title={a.file_name}>
                     {a.file_name}
                   </p>
-                  <p className="font-display tabular-nums text-xs text-slate truncate">
-                    {formatSize(a.size_bytes)} · {a.uploader_name || 'Unknown'} ·{' '}
-                    <span title={new Date(a.created_at).toLocaleString()}>{relativeTime(a.created_at)}</span>
-                  </p>
+                  <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
+                    {isStarred && (
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[2px] font-display text-[11px] font-medium bg-status-pending-bg text-status-pending border border-status-pending/30 shrink-0">
+                        <Star size={10} fill="currentColor" />
+                        <span>Starred</span>
+                      </span>
+                    )}
+                    <p className="font-display tabular-nums text-xs text-slate truncate min-w-0">
+                      {formatSize(a.size_bytes)} · {a.uploader_name || 'Unknown'}
+                      {dateLabel && (
+                        <>
+                          {' · '}
+                          <span title={formatFullDate(a.created_at)}>{dateLabel}</span>
+                        </>
+                      )}
+                    </p>
+                  </div>
                 </div>
-                {confirming ? (
+                {confirming && canDelete ? (
                   <div className="flex items-center gap-1 flex-shrink-0">
                     <button
                       type="button"
-                      className="btn btn-danger btn-sm"
+                      className="btn btn-danger btn-xs"
                       onClick={() => handleDelete(a.id)}
-                      disabled={busy}
+                      disabled={deleting}
                     >
-                      {busy ? <Loader2 size={13} className="animate-spin" /> : 'Delete'}
+                      {deleting ? <Loader2 size={12} className="animate-spin" /> : 'Delete'}
                     </button>
                     <button
                       type="button"
-                      className="btn btn-ghost btn-sm"
+                      className="btn btn-ghost btn-xs"
                       onClick={() => setConfirmDeleteId(null)}
-                      disabled={busy}
+                      disabled={deleting}
                     >
                       Cancel
                     </button>
                   </div>
                 ) : (
                   <div className="flex items-center gap-0.5 flex-shrink-0">
+                    {canStar && (
+                      <button
+                        type="button"
+                        title={
+                          isStarred
+                            ? 'Remove highlight from project description'
+                            : 'Highlight in project description'
+                        }
+                        aria-label={
+                          isStarred
+                            ? `Remove highlight for ${a.file_name}`
+                            : `Highlight ${a.file_name} in project description`
+                        }
+                        aria-pressed={isStarred}
+                        onClick={() => handleToggleStar(a)}
+                        disabled={starring || deleting}
+                        className={`p-1.5 rounded-[2px] transition-colors ${
+                          isStarred
+                            ? 'text-status-pending hover:bg-status-pending-bg'
+                            : 'text-slate hover:text-status-pending hover:bg-surface'
+                        }`}
+                      >
+                        {starring ? (
+                          <Loader2 size={14} className="animate-spin" />
+                        ) : (
+                          <Star size={14} fill={isStarred ? 'currentColor' : 'none'} />
+                        )}
+                      </button>
+                    )}
                     <button
                       type="button"
                       title="Download"
                       aria-label={`Download ${a.file_name}`}
-                      onClick={() => handleDownload(a.id)}
-                      disabled={busy}
-                      className="p-1.5 text-text-muted hover:text-accent rounded transition-colors"
+                      onClick={() => handleDownload(a.id, a.file_name)}
+                      disabled={downloading}
+                      className="p-1.5 text-slate hover:text-signal rounded-[2px] transition-colors"
                     >
-                      {busy ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
+                      {downloading ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
                     </button>
                     {canDelete && (
                       <button
@@ -346,10 +534,21 @@ export function TaskAttachments({ taskId, currentUserId, isOwner, canUpload }: T
                         title="Delete"
                         aria-label={`Delete ${a.file_name}`}
                         onClick={() => setConfirmDeleteId(a.id)}
-                        className="p-1.5 text-text-muted hover:text-danger rounded transition-colors"
+                        disabled={deleting}
+                        className="p-1.5 text-slate hover:text-status-danger rounded-[2px] transition-colors"
                       >
                         <Trash2 size={14} />
                       </button>
+                    )}
+                    {isProtectedByStar && (
+                      <span
+                        tabIndex={0}
+                        title="Starred in project description by Principal — protected from deletion"
+                        aria-label="Starred in project description by Principal — protected from deletion"
+                        className="p-1.5 rounded-[2px] text-slate/75 inline-flex items-center justify-center"
+                      >
+                        <Lock size={13} />
+                      </span>
                     )}
                   </div>
                 )}
