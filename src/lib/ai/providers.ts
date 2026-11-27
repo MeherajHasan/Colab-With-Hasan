@@ -542,6 +542,116 @@ export async function generateEmbeddingDetailed(
   return { embedding: null, rateLimited: false };
 }
 
+interface GeminiBatchEmbedResponse {
+  embeddings?: Array<{
+    values?: unknown;
+  }>;
+}
+
+const MAX_BATCH_EMBED_SIZE = 50;
+
+/**
+ * Generates 768-dimensional embeddings for multiple chunks using Gemini's `batchEmbedContents`
+ * endpoint (up to 50 texts per HTTP request), dramatically reducing indexing latency and RPM usage
+ * for full academic manuscripts. Gracefully returns `null` entries on failure/429 so FTS still works.
+ */
+export async function generateEmbeddingsBatchDetailed(
+  texts: string[],
+  taskType?: EmbeddingTaskType
+): Promise<{ embeddings: Array<number[] | null>; rateLimited: boolean }> {
+  if (texts.length === 0) {
+    return { embeddings: [], rateLimited: false };
+  }
+
+  const geminiKey = getGeminiApiKey();
+  if (!geminiKey) {
+    return { embeddings: texts.map(() => null), rateLimited: false };
+  }
+
+  if (texts.length === 1) {
+    const single = await generateEmbeddingDetailed(texts[0], taskType);
+    return { embeddings: [single.embedding], rateLimited: single.rateLimited };
+  }
+
+  const { embeddingModels } = await discoverGeminiModels(geminiKey);
+  const results: Array<number[] | null> = new Array(texts.length).fill(null);
+
+  for (let start = 0; start < texts.length; start += MAX_BATCH_EMBED_SIZE) {
+    const slice = texts.slice(start, start + MAX_BATCH_EMBED_SIZE);
+    let batchSucceeded = false;
+
+    for (const model of embeddingModels) {
+      const modelResource = model.startsWith('models/') ? model : `models/${model}`;
+      const requests = slice.map((raw) => {
+        const req: Record<string, unknown> = {
+          model: modelResource,
+          content: { parts: [{ text: raw.trim().slice(0, 8000) || ' ' }] },
+          outputDimensionality: EMBEDDING_DIM,
+        };
+        if (taskType) req.taskType = taskType;
+        return req;
+      });
+
+      try {
+        const response = await fetch(`${GEMINI_BASE_URL}/${model}:batchEmbedContents`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': geminiKey,
+          },
+          body: JSON.stringify({ requests }),
+          signal: AbortSignal.timeout(Math.max(EMBEDDING_TIMEOUT_MS, 20_000)),
+        });
+
+        if (response.status === 404) {
+          continue;
+        }
+
+        if (!response.ok) {
+          const errSummary = await readConciseProviderError(response);
+          console.warn(
+            `[Lumi AI] Gemini batchEmbedContents (${model}) returned HTTP ${response.status} (${errSummary}).`
+          );
+          if (response.status === 429) {
+            return { embeddings: results, rateLimited: true };
+          }
+          break;
+        }
+
+        const data = (await response.json()) as GeminiBatchEmbedResponse;
+        const batchVecs = data.embeddings ?? [];
+        for (let i = 0; i < slice.length; i++) {
+          const values = batchVecs[i]?.values;
+          if (
+            Array.isArray(values) &&
+            values.length === EMBEDDING_DIM &&
+            values.every((v): v is number => typeof v === 'number' && Number.isFinite(v))
+          ) {
+            results[start + i] = values;
+          }
+        }
+        batchSucceeded = true;
+        break;
+      } catch {
+        break;
+      }
+    }
+
+    // Fallback to per-item embedding for this slice if batch endpoint was unavailable
+    if (!batchSucceeded) {
+      for (let i = 0; i < slice.length; i++) {
+        const single = await generateEmbeddingDetailed(slice[i], taskType);
+        results[start + i] = single.embedding;
+        if (single.rateLimited) {
+          return { embeddings: results, rateLimited: true };
+        }
+      }
+    }
+  }
+
+  return { embeddings: results, rateLimited: false };
+}
+
 /**
  * Generates a 768-dimensional embedding via Google AI Studio REST API.
  * Returns `null` cleanly on missing key, rate limit, timeout, or error (never throws),

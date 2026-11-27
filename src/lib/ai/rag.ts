@@ -8,7 +8,7 @@ import { idSchema } from '@/lib/validation';
 import type { AiCitation, TaskAssignee } from '@/lib/types';
 import {
   generateEmbedding,
-  generateEmbeddingDetailed,
+  generateEmbeddingsBatchDetailed,
   wrapUntrustedData,
 } from './providers';
 import { isMissingAiTable } from './quota';
@@ -50,7 +50,7 @@ interface EmbeddingCircuitState {
 
 const ATTACHMENT_BUCKET = 'task-attachments';
 const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024; // 10 MB pre-download guard
-const MAX_CHUNKS_PER_SOURCE = 30;
+const MAX_CHUNKS_PER_SOURCE = 150;
 const REINDEX_CONCURRENCY = 3;
 
 /** Detects missing `project_files` table errors so RAG gracefully degrades pre-migration. */
@@ -164,7 +164,11 @@ async function upsertSourceChunks(
     circuitState?: EmbeddingCircuitState;
   }
 ): Promise<{ chunksWritten: number; migrationMissing: boolean }> {
-  const chunks = chunkText(params.text);
+  // Use slightly larger chunks for long documents/attachments so tables and sections stay intact
+  const isAttachment = params.sourceType === 'attachment';
+  const chunks = isAttachment
+    ? chunkText(params.text, 1400, 220)
+    : chunkText(params.text, 900, 150);
 
   if (chunks.length === 0) {
     await deleteSourceChunks(admin, params.sourceType, params.sourceId);
@@ -172,57 +176,47 @@ async function upsertSourceChunks(
   }
 
   const now = new Date().toISOString();
-  const rows: Array<{
-    project_id: string;
-    source_type: AiSourceType;
-    source_id: string;
-    task_id: string | null;
-    source_label: string;
-    chunk_index: number;
-    content: string;
-    embedding: string | null;
-    updated_at: string;
-  }> = [];
+  let vectors: Array<number[] | null> = chunks.map(() => null);
 
-  // Embed sequentially within a single source; trip circuit breaker on HTTP 429
-  for (let i = 0; i < chunks.length; i++) {
-    const content = chunks[i];
-    let vec: number[] | null = null;
-
-    if (!params.circuitState?.skipEmbeddings) {
-      const detailed = await generateEmbeddingDetailed(
-        `${params.sourceLabel}\n${content}`,
-        'RETRIEVAL_DOCUMENT'
-      );
-      vec = detailed.embedding;
-      if (detailed.rateLimited && params.circuitState) {
-        params.circuitState.skipEmbeddings = true;
-      }
+  if (!params.circuitState?.skipEmbeddings) {
+    const batch = await generateEmbeddingsBatchDetailed(
+      chunks.map((content) => `${params.sourceLabel}\n${content}`),
+      'RETRIEVAL_DOCUMENT'
+    );
+    vectors = batch.embeddings;
+    if (batch.rateLimited && params.circuitState) {
+      params.circuitState.skipEmbeddings = true;
     }
-
-    rows.push({
-      project_id: params.projectId,
-      source_type: params.sourceType,
-      source_id: params.sourceId,
-      task_id: params.taskId,
-      source_label: params.sourceLabel.slice(0, 200),
-      chunk_index: i,
-      content,
-      embedding: vec ? formatVectorLiteral(vec) : null,
-      updated_at: now,
-    });
   }
 
-  const { error: upsertError } = await admin
-    .from('ai_document_chunks')
-    .upsert(rows, { onConflict: 'source_type,source_id,chunk_index' });
+  const rows = chunks.map((content, i) => ({
+    project_id: params.projectId,
+    source_type: params.sourceType,
+    source_id: params.sourceId,
+    task_id: params.taskId,
+    source_label: params.sourceLabel.slice(0, 200),
+    chunk_index: i,
+    content,
+    embedding: vectors[i] ? formatVectorLiteral(vectors[i]!) : null,
+    updated_at: now,
+  }));
 
-  if (upsertError) {
-    if (isMissingAiTable(upsertError)) {
-      return { chunksWritten: 0, migrationMissing: true };
+  // Upsert in batches of 50 rows so large manuscripts never exceed PostgREST payload ceilings
+  const UPSERT_BATCH = 50;
+  for (let start = 0; start < rows.length; start += UPSERT_BATCH) {
+    const { error: upsertError } = await admin
+      .from('ai_document_chunks')
+      .upsert(rows.slice(start, start + UPSERT_BATCH), {
+        onConflict: 'source_type,source_id,chunk_index',
+      });
+
+    if (upsertError) {
+      if (isMissingAiTable(upsertError)) {
+        return { chunksWritten: 0, migrationMissing: true };
+      }
+      console.error('upsertSourceChunks error:', upsertError);
+      return { chunksWritten: 0, migrationMissing: false };
     }
-    console.error('upsertSourceChunks error:', upsertError);
-    return { chunksWritten: 0, migrationMissing: false };
   }
 
   // Delete any stale trailing chunks when content shrinks
@@ -1058,9 +1052,216 @@ async function fallbackRetrieveLiveContext(
   return candidates.slice(0, opts.matchCount);
 }
 
+const STOP_WORDS = new Set([
+  'the', 'and', 'for', 'with', 'that', 'this', 'from', 'what', 'when', 'where',
+  'which', 'who', 'why', 'how', 'does', 'did', 'are', 'was', 'were', 'has', 'have',
+  'had', 'can', 'could', 'would', 'should', 'will', 'about', 'into', 'over', 'our',
+  'their', 'your', 'they', 'them', 'than', 'then', 'there', 'here', 'also', 'been',
+]);
+
+function stemToken(token: string): string {
+  if (token.length <= 4) return token;
+  if (token.endsWith('ations') && token.length > 7) return token.slice(0, -6);
+  if (token.endsWith('ation') && token.length > 6) return token.slice(0, -5);
+  if (token.endsWith('ments') && token.length > 6) return token.slice(0, -5);
+  if (token.endsWith('ment') && token.length > 5) return token.slice(0, -4);
+  if (token.endsWith('ings') && token.length > 6) return token.slice(0, -4);
+  if (token.endsWith('ing') && token.length > 5) return token.slice(0, -3);
+  if (token.endsWith('ies') && token.length > 4) return token.slice(0, -3) + 'y';
+  if (token.endsWith('ied') && token.length > 4) return token.slice(0, -3) + 'y';
+  if (token.endsWith('ed') && token.length > 5) return token.slice(0, -2);
+  if (token.endsWith('es') && token.length > 4) return token.slice(0, -2);
+  if (token.endsWith('s') && token.length > 4) return token.slice(0, -1);
+  return token;
+}
+
+/**
+ * Relaxed stem-aware keyword search over already-indexed `ai_document_chunks`.
+ * Used to backfill `retrieveProjectContext` when vector embeddings are rate-limited (HTTP 429)
+ * or when strict-AND `websearch_to_tsquery` misses relevant manuscript sections/tables.
+ */
+async function fallbackRetrieveIndexedChunks(
+  admin: Admin,
+  opts: {
+    projectId: string;
+    query: string;
+    taskId?: string | null;
+    matchCount: number;
+    existingIds: Set<string>;
+  }
+): Promise<RetrievedChunk[]> {
+  const rawTokens = opts.query
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length >= 3 && !STOP_WORDS.has(w))
+    .slice(0, 14);
+
+  if (rawTokens.length === 0) return [];
+  const stemmedTokens = [...new Set(rawTokens.map((t) => stemToken(t)))];
+
+  let query = admin
+    .from('ai_document_chunks')
+    .select('id, source_type, source_id, task_id, source_label, chunk_index, content')
+    .eq('project_id', opts.projectId)
+    .order('chunk_index', { ascending: true })
+    .limit(400);
+
+  if (opts.taskId) {
+    query = query.or(`task_id.eq.${opts.taskId},and(source_type.eq.attachment,task_id.is.null)`);
+  }
+
+  const { data, error } = await query;
+  if (error || !data || data.length === 0) return [];
+
+  const scored: RetrievedChunk[] = [];
+  const bySourceAndIndex = new Map<string, RetrievedChunk>();
+
+  for (const row of data as Array<Record<string, unknown>>) {
+    const chunk: RetrievedChunk = {
+      id: row.id as string,
+      source_type: row.source_type as AiSourceType,
+      source_id: row.source_id as string,
+      task_id: (row.task_id as string | null) ?? null,
+      source_label: (row.source_label as string) || 'Project Source',
+      chunk_index: Number(row.chunk_index ?? 0),
+      content: (row.content as string) || '',
+      score: 0,
+    };
+    bySourceAndIndex.set(`${chunk.source_id}:${chunk.chunk_index}`, chunk);
+
+    if (opts.existingIds.has(chunk.id)) continue;
+
+    const hay = `${chunk.source_label}\n${chunk.content}`.toLowerCase();
+    let distinctHits = 0;
+    let totalHits = 0;
+    for (const stem of stemmedTokens) {
+      if (hay.includes(stem)) {
+        distinctHits += 1;
+        totalHits += 1;
+      }
+    }
+
+    if (distinctHits === 0) continue;
+
+    // Reward multi-term coverage strongly; gently prioritize manuscript/attachment excerpts
+    const coverage = distinctHits / stemmedTokens.length;
+    const attachmentBoost = chunk.source_type === 'attachment' ? 0.004 : 0;
+    chunk.score = 0.008 * coverage + 0.002 * totalHits + attachmentBoost;
+    scored.push(chunk);
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+
+  // Pull top hits plus the immediate next continuation chunk (chunk_index + 1) for top attachment hits
+  // so section headings near the bottom of a chunk keep their full accompanying table/metrics!
+  const result: RetrievedChunk[] = [];
+  const added = new Set<string>(opts.existingIds);
+  let continuationsAdded = 0;
+
+  for (const item of scored) {
+    if (result.length >= opts.matchCount) break;
+    if (!added.has(item.id)) {
+      added.add(item.id);
+      result.push(item);
+    }
+    if (
+      item.source_type === 'attachment' &&
+      continuationsAdded < 2 &&
+      result.length < opts.matchCount
+    ) {
+      const next = bySourceAndIndex.get(`${item.source_id}:${item.chunk_index + 1}`);
+      if (next && !added.has(next.id)) {
+        added.add(next.id);
+        result.push({ ...next, score: Math.max(0.001, item.score - 0.0005) });
+        continuationsAdded += 1;
+      }
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Fetches immediate continuation chunks (`chunk_index + 1`) for the top attachment/manuscript
+ * matches so section headers near the end of one chunk keep their accompanying table or results
+ * in the next chunk without leaving a gap (e.g. chunk #72 + #73 + #74).
+ */
+async function expandAttachmentContinuations(
+  admin: Admin,
+  projectId: string,
+  chunks: RetrievedChunk[],
+  maxAdditions = 2
+): Promise<RetrievedChunk[]> {
+  if (chunks.length === 0 || maxAdditions <= 0) return chunks;
+
+  const existingKeys = new Set(chunks.map((c) => `${c.source_id}:${c.chunk_index}`));
+  const gapCandidates: Array<{ sourceId: string; nextIndex: number; parentScore: number }> = [];
+  const tailCandidates: Array<{ sourceId: string; nextIndex: number; parentScore: number }> = [];
+  const queuedKeys = new Set<string>();
+
+  for (const ch of chunks) {
+    if (ch.source_type !== 'attachment') continue;
+    const nextIdx = ch.chunk_index + 1;
+    const key = `${ch.source_id}:${nextIdx}`;
+    if (existingKeys.has(key) || queuedKeys.has(key)) continue;
+    queuedKeys.add(key);
+    const entry = { sourceId: ch.source_id, nextIndex: nextIdx, parentScore: ch.score };
+    // Prioritize bridging a 1-chunk gap (e.g. #72 and #74 retrieved -> pull #73 first!)
+    if (existingKeys.has(`${ch.source_id}:${nextIdx + 1}`)) {
+      gapCandidates.push(entry);
+    } else {
+      tailCandidates.push(entry);
+    }
+  }
+
+  const candidates = [...gapCandidates, ...tailCandidates].slice(0, maxAdditions);
+
+  if (candidates.length === 0) return chunks;
+
+  const sourceIds = [...new Set(candidates.map((c) => c.sourceId))];
+  const nextIndices = [...new Set(candidates.map((c) => c.nextIndex))];
+
+  const { data, error } = await admin
+    .from('ai_document_chunks')
+    .select('id, source_type, source_id, task_id, source_label, chunk_index, content')
+    .eq('project_id', projectId)
+    .eq('source_type', 'attachment')
+    .in('source_id', sourceIds)
+    .in('chunk_index', nextIndices);
+
+  if (error || !data || data.length === 0) return chunks;
+
+  const parentScoreByKey = new Map(
+    candidates.map((c) => [`${c.sourceId}:${c.nextIndex}`, c.parentScore])
+  );
+  const existingIds = new Set(chunks.map((c) => c.id));
+  const additions: RetrievedChunk[] = [];
+
+  for (const row of data as Array<Record<string, unknown>>) {
+    const id = row.id as string;
+    const sourceId = row.source_id as string;
+    const chunkIndex = Number(row.chunk_index ?? 0);
+    const parentScore = parentScoreByKey.get(`${sourceId}:${chunkIndex}`);
+    if (parentScore === undefined || existingIds.has(id)) continue;
+    existingIds.add(id);
+    additions.push({
+      id,
+      source_type: 'attachment',
+      source_id: sourceId,
+      task_id: (row.task_id as string | null) ?? null,
+      source_label: (row.source_label as string) || 'Project Source',
+      chunk_index: chunkIndex,
+      content: (row.content as string) || '',
+      score: Math.max(0.001, parentScore - 0.0001),
+    });
+  }
+
+  return additions.length > 0 ? [...chunks, ...additions] : chunks;
+}
+
 /**
  * Performs Hybrid RAG retrieval (pgvector cosine + Postgres FTS via Reciprocal Rank Fusion)
- * strictly scoped to `projectId`, with graceful live-table fallback pre-migration or on empty matches.
+ * strictly scoped to `projectId`, with relaxed indexed-chunk backfill and live-table fallback.
  */
 export async function retrieveProjectContext(
   admin: Admin,
@@ -1108,6 +1309,22 @@ export async function retrieveProjectContext(
     } else if (error && !isMissingAiTable(error)) {
       console.error('match_project_chunks rpc error:', error);
     }
+
+    // If embeddings were rate-limited or strict-AND FTS returned fewer than matchCount chunks,
+    // backfill with relaxed stem-aware keyword search + attachment continuation chunks.
+    if (chunks.length < matchCount) {
+      const backfill = await fallbackRetrieveIndexedChunks(admin, {
+        projectId: opts.projectId,
+        query: opts.query,
+        taskId: safeTaskId,
+        matchCount: matchCount - chunks.length,
+        existingIds: new Set(chunks.map((c) => c.id)),
+      });
+      chunks = [...chunks, ...backfill];
+    }
+
+    // Pull immediate +1 continuation chunks for top attachment hits so tables/subsections aren't split
+    chunks = await expandAttachmentContinuations(admin, opts.projectId, chunks, 2);
   }
 
   if (chunks.length === 0) {

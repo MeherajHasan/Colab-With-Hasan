@@ -5,9 +5,9 @@ import { getDocumentProxy } from 'unpdf';
 const MAX_INPUT_BYTES = 10 * 1024 * 1024; // 10 MB
 const MAX_DOCX_XML_BYTES = 5 * 1024 * 1024; // 5 MB decompressed XML ceiling (zip-bomb guard)
 const MAX_ZIP_ENTRIES = 1000;
-const MAX_PDF_PAGES = 50;
-const PDF_EXTRACT_TIMEOUT_MS = 8_000;
-const MAX_EXTRACTED_CHARS = 40_000;
+const MAX_PDF_PAGES = 80;
+const PDF_EXTRACT_TIMEOUT_MS = 20_000;
+const MAX_EXTRACTED_CHARS = 180_000;
 const ZIP_PUSH_CHUNK_BYTES = 64 * 1024;
 
 const PLAIN_TEXT_EXTENSIONS = new Set([
@@ -227,18 +227,27 @@ async function extractPdfFromBuffer(buffer: Buffer): Promise<string | null> {
         const textContent = await page.getTextContent();
         if (timedOut) break;
 
-        const pageTokens: string[] = [];
+        const pageLines: string[] = [];
+        let currentLine: string[] = [];
         for (const item of textContent.items) {
           if (typeof item === 'object' && item !== null && 'str' in item) {
-            const str = (item as { str?: unknown }).str;
+            const typedItem = item as { str?: unknown; hasEOL?: unknown };
+            const str = typedItem.str;
             if (typeof str === 'string' && str.length > 0) {
-              pageTokens.push(str);
+              currentLine.push(str);
+            }
+            if (typedItem.hasEOL === true && currentLine.length > 0) {
+              pageLines.push(currentLine.join(' '));
+              currentLine = [];
             }
           }
         }
+        if (currentLine.length > 0) {
+          pageLines.push(currentLine.join(' '));
+        }
 
-        if (pageTokens.length > 0) {
-          const pageText = pageTokens.join(' ');
+        if (pageLines.length > 0) {
+          const pageText = pageLines.join('\n');
           parts.push(pageText);
           totalChars += pageText.length + 2;
         }
