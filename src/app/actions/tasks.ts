@@ -77,13 +77,21 @@ async function isActiveProjectMember(
   projectId: string,
   userId: string
 ): Promise<boolean> {
-  const { data } = await admin
-    .from('project_members')
-    .select('id')
-    .eq('project_id', projectId)
-    .eq('user_id', userId)
-    .maybeSingle();
-  return Boolean(data);
+  const [memberRes, projectRes] = await Promise.all([
+    admin
+      .from('project_members')
+      .select('id')
+      .eq('project_id', projectId)
+      .eq('user_id', userId)
+      .maybeSingle(),
+    admin
+      .from('projects')
+      .select('id')
+      .eq('id', projectId)
+      .is('archived_at', null)
+      .maybeSingle(),
+  ]);
+  return Boolean(memberRes.data && projectRes.data);
 }
 
 // ---- Activity helpers ----
@@ -802,6 +810,13 @@ export async function toggleTaskStatus(
     .single();
 
   if (!task) return { error: 'Task not found.' };
+
+  if (!profile.is_owner) {
+    const isMember = await isActiveProjectMember(admin, task.project_id, user.id);
+    if (!isMember) {
+      return { error: 'You do not have access to this project.' };
+    }
+  }
 
   const assignees = await getTaskAssigneeRecords(admin, task);
   const assigneeIds = assignees.map((a) => a.user_id);

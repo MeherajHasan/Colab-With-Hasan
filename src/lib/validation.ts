@@ -1,5 +1,10 @@
 import 'server-only';
 import { z } from 'zod';
+import {
+  RESEARCH_DOMAIN_SET,
+  MAX_PROJECT_DOMAINS,
+  normalizeProjectDomains,
+} from '@/lib/domains';
 
 // Server-side input checks for server actions.
 // Server actions are public HTTP endpoints: anyone signed in (or anyone, for the auth ones)
@@ -77,6 +82,19 @@ export const changePasswordSchema = z.object({
 
 const journalTier = z.enum(['Q1', 'Q2', 'Q3', 'Q4', '']);
 
+export const projectDomainsSchema = z
+  .array(z.string().trim().min(1, 'One or more selected research domains are invalid.'))
+  .max(50, 'Too many research domains provided.')
+  .refine(
+    (arr) => arr.every((d) => RESEARCH_DOMAIN_SET.has(d)),
+    'One or more selected research domains are invalid.'
+  )
+  .refine(
+    (arr) => new Set(arr).size <= MAX_PROJECT_DOMAINS,
+    `Select at most ${MAX_PROJECT_DOMAINS} research domains.`
+  )
+  .transform((arr) => normalizeProjectDomains(arr));
+
 export const createProjectSchema = z.object({
   name: requiredText(LIMITS.projectName, 'Project name'),
   description: text(LIMITS.projectDescription, 'Description').optional(),
@@ -85,6 +103,7 @@ export const createProjectSchema = z.object({
   venueName: text(LIMITS.venue, 'Venue name').optional(),
   overleafLink: httpUrl,
   collaboratorIds: z.array(idSchema).max(LIMITS.collaboratorsPerProject).optional(),
+  domains: projectDomainsSchema.optional().default([]),
 });
 
 export const editProjectSchema = z.object({
@@ -96,6 +115,7 @@ export const editProjectSchema = z.object({
   status: z.enum(['Ongoing', 'Submitted', 'Accepted', 'Rejected', 'Revision', 'Published']).optional(),
   publishedVenueName: text(LIMITS.venue, 'Venue name').optional(),
   publicationLink: optionalHttpUrl.optional(),
+  domains: projectDomainsSchema.optional(),
 });
 
 // ---- Tasks ----

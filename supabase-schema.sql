@@ -344,42 +344,29 @@ using (
   )
 );
 
--- Only Owner can insert profiles (creating new users)
-create policy "profiles_owner_insert" on public.profiles for insert
-with check (
-  exists (select 1 from public.profiles p where p.id = auth.uid() and p.is_owner)
-);
-
--- Owner can update any profile; users can update their own
-create policy "profiles_owner_update" on public.profiles for update
-using (
-  id = auth.uid()
-  or exists (select 1 from public.profiles p where p.id = auth.uid() and p.is_owner)
-);
+-- All application writes go through Next.js Server Actions using the service_role key;
+-- browser clients only need SELECT (for Realtime and read-only comment queries).
+revoke insert, update, delete on public.profiles from anon, authenticated;
+revoke insert, update, delete on public.projects from anon, authenticated;
+revoke insert, update, delete on public.project_members from anon, authenticated;
+revoke insert, update, delete on public.tasks from anon, authenticated;
+revoke insert, update, delete on public.comments from anon, authenticated;
+revoke insert, update, delete on public.notifications from anon, authenticated;
 
 
 -- ============================================================
 -- 6b. PROJECTS RLS
 -- ============================================================
 
--- Owner sees all their projects; collaborators see projects they belong to
+-- Owner sees all their projects; collaborators see non-archived projects they belong to
 create policy "projects_select" on public.projects for select
 using (
   owner_id = auth.uid()
-  or id in (select project_id from public.project_members where user_id = auth.uid())
+  or (
+    archived_at is null
+    and id in (select project_id from public.project_members where user_id = auth.uid())
+  )
 );
-
--- Only Owner can insert projects
-create policy "projects_owner_insert" on public.projects for insert
-with check (owner_id = auth.uid());
-
--- Only Owner can update projects
-create policy "projects_owner_update" on public.projects for update
-using (owner_id = auth.uid());
-
--- Only Owner can delete projects
-create policy "projects_owner_delete" on public.projects for delete
-using (owner_id = auth.uid());
 
 
 -- ============================================================
@@ -393,18 +380,6 @@ using (
   or project_id in (select public.get_my_project_ids())
 );
 
--- Only Owner can add members
-create policy "members_owner_insert" on public.project_members for insert
-with check (
-  project_id in (select id from public.projects where owner_id = auth.uid())
-);
-
--- Only Owner can remove members
-create policy "members_owner_delete" on public.project_members for delete
-using (
-  project_id in (select id from public.projects where owner_id = auth.uid())
-);
-
 
 -- ============================================================
 -- 6d. TASKS RLS
@@ -413,49 +388,8 @@ using (
 -- Visible to any project member or the project Owner
 create policy "tasks_select" on public.tasks for select
 using (
-  project_id in (select project_id from public.project_members where user_id = auth.uid())
-  or project_id in (select id from public.projects where owner_id = auth.uid())
+  project_id in (select public.get_my_project_ids())
 );
-
--- Owner can insert tasks
-create policy "tasks_owner_insert" on public.tasks for insert
-with check (
-  project_id in (select id from public.projects where owner_id = auth.uid())
-);
-
--- Project members can insert tasks for themselves in their assigned projects
-create policy "tasks_member_insert" on public.tasks for insert
-with check (
-  assigned_to = auth.uid()
-  and project_id in (select project_id from public.project_members where user_id = auth.uid())
-);
-
--- Owner can update any task
-create policy "tasks_owner_update" on public.tasks for update
-using (
-  project_id in (select id from public.projects where owner_id = auth.uid())
-);
-
--- Owner can delete tasks
-create policy "tasks_owner_delete" on public.tasks for delete
-using (
-  project_id in (select id from public.projects where owner_id = auth.uid())
-);
-
--- Collaborators may ONLY update status/completed_at/completed_by on their own assigned tasks
--- (column-level restriction is enforced by the trigger above)
-create policy "tasks_assignee_status_update" on public.tasks for update
-using (assigned_to = auth.uid())
-with check (assigned_to = auth.uid());
-
--- Task creator can update their own tasks (column restriction enforced by trigger)
-create policy "tasks_creator_update" on public.tasks for update
-using (created_by = auth.uid())
-with check (created_by = auth.uid());
-
--- Task creator can delete their own tasks
-create policy "tasks_creator_delete" on public.tasks for delete
-using (created_by = auth.uid());
 
 
 -- ============================================================
@@ -467,28 +401,9 @@ create policy "comments_select" on public.comments for select
 using (
   task_id in (
     select t.id from public.tasks t
-    where t.project_id in (select project_id from public.project_members where user_id = auth.uid())
-       or t.project_id in (select id from public.projects where owner_id = auth.uid())
+    where t.project_id in (select public.get_my_project_ids())
   )
 );
-
--- Only assigned user or Owner can insert comments on a task
-create policy "comments_insert" on public.comments for insert
-with check (
-  user_id = auth.uid()
-  and (
-    task_id in (select id from public.tasks where assigned_to = auth.uid())
-    or exists (select 1 from public.profiles p where p.id = auth.uid() and p.is_owner)
-  )
-);
-
--- Comment author can update their own comment
-create policy "comments_update_own" on public.comments for update
-using (user_id = auth.uid());
-
--- Comment author can delete their own comment
-create policy "comments_delete_own" on public.comments for delete
-using (user_id = auth.uid());
 
 
 -- ============================================================
@@ -506,19 +421,9 @@ revoke all on public.otp_codes from anon, authenticated;
 -- 6g. NOTIFICATIONS RLS
 -- ============================================================
 
--- Users can only see their own notifications
+-- Users can only see their own notifications (writes are server-only via service_role)
 create policy "notifications_select" on public.notifications for select
 using (user_id = auth.uid());
-
--- Users can update their own notifications (marking as read)
-create policy "notifications_update" on public.notifications for update
-using (user_id = auth.uid());
-
--- Owner can insert notifications (for assignment emails)
-create policy "notifications_insert_owner" on public.notifications for insert
-with check (
-  exists (select 1 from public.profiles p where p.id = auth.uid() and p.is_owner)
-);
 
 
 -- ============================================================
@@ -527,7 +432,11 @@ with check (
 -- ============================================================
 
 create or replace function public.handle_new_user()
-returns trigger as $$
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
 begin
   insert into public.profiles (id, email, display_name)
   values (
@@ -538,7 +447,7 @@ begin
   on conflict (id) do nothing;
   return new;
 end;
-$$ language plpgsql security definer;
+$$;
 
 -- Trigger on auth.users to auto-create profile
 create trigger on_auth_user_created

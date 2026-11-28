@@ -1354,6 +1354,7 @@ export interface WorkspaceProjectSummary {
   published_venue_name?: string | null;
   owner_id?: string;
   description: string | null;
+  domains?: string[];
 }
 
 export interface WorkspaceChunkCounts {
@@ -1837,6 +1838,9 @@ export async function retrieveWorkspaceContext(
     `Authorized Active Projects (${opts.projects.length}):`,
     ...opts.projects.map((p) => {
       const parts: string[] = [`status: ${p.status}`];
+      if (p.domains && p.domains.length > 0) {
+        parts.push(`Domains: ${p.domains.join(', ')}`);
+      }
       if (p.target_venue) {
         parts.push(`target: ${p.target_venue}${p.journal_tier ? ` (${p.journal_tier})` : ''}`);
       }

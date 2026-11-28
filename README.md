@@ -17,9 +17,10 @@ Powered by **Supabase `pgvector` + Postgres Full-Text Search (Hybrid RAG)** and 
 - **Per-Project AI Privacy Toggle:** Owners can switch **AI: Off** on any sensitive or unpublished manuscript to block AI endpoints and immediately purge that project's indexed RAG chunks.
 
 ### 🔬 Academic Research Project Management
+- **Multi-Select AI/ML Research Domains & Instant Dashboard Search:** Tag projects across 26 predefined AI/ML domains (`Medical AI`, `Computer Vision`, `LLMs`, `RAG & Agentic AI`, `Federated Learning`, `Time Series & Signal Processing`, `Quantum ML (QML)`, etc.), search instantly by title, keyword, journal/conference name, domain, status, or collaborator (`/` shortcut), and combine with the `Domain → Venue → Status` filter bar.
 - **Target Venue Categories & Journal Quartiles (Q1–Q4):** Categorize and filter manuscripts across *International Conferences*, *International Journals (Q1–Q4)*, and *A\* Conferences*.
-- **Publication Lifecycle Tracking:** Track *Ongoing*, *Submitted*, *Revision*, *Accepted*, *Rejected*, and *Published* statuses along with submitted/published venue names, LaTeX/Overleaf links, and publication URLs.
-- **Live Activity History & Realtime Sync:** Supabase Realtime keeps dashboards, tasks, shared sign-offs, comments, attachments, profiles, and notifications updated live without manual refresh.
+- **Direct Project Files, Starred Highlights & Meetings:** Upload reference documents directly onto projects, star key task attachments into the project overview, and schedule meetings with a reusable permanent Google Meet link, live status transitions, and automated reminders.
+- **Publication Lifecycle Tracking & Realtime Sync:** Track *Ongoing*, *Submitted*, *Revision*, *Accepted*, *Rejected*, and *Published* statuses with Supabase Realtime keeping dashboards, tasks, shared sign-offs, comments, attachments, meetings, profiles, and notifications updated live.
 
 ### 📋 Sequential Pipelines & Multi-Assignee Shared Tasks (Model B)
 - **Owner-Only Multi-Assignee Shared Tasks (Model B — Individual Sign-Off):** Owners can assign a single task (and its subtasks) to multiple collaborators. Each assignee signs off their own part independently; the overall task flips to completed only when all assignees sign off (or via Owner override).
@@ -91,6 +92,11 @@ Powered by **Supabase `pgvector` + Postgres Full-Text Search (Hybrid RAG)** and 
    4. [`supabase/migrations/2026-11-08-profiles-realtime.sql`](./supabase/migrations/2026-11-08-profiles-realtime.sql)
    5. [`supabase/migrations/2026-11-22-multi-assignee.sql`](./supabase/migrations/2026-11-22-multi-assignee.sql)
    6. [`supabase/migrations/2026-11-23-ai-rag-agents.sql`](./supabase/migrations/2026-11-23-ai-rag-agents.sql)
+   7. [`supabase/migrations/2026-11-26-privacy-isolation-hardening.sql`](./supabase/migrations/2026-11-26-privacy-isolation-hardening.sql)
+   8. [`supabase/migrations/2026-11-26-project-meetings.sql`](./supabase/migrations/2026-11-26-project-meetings.sql)
+   9. [`supabase/migrations/2026-11-27-project-files-and-stars.sql`](./supabase/migrations/2026-11-27-project-files-and-stars.sql)
+   10. [`supabase/migrations/2026-11-27-research-domains.sql`](./supabase/migrations/2026-11-27-research-domains.sql)
+   11. [`supabase/migrations/2026-11-28-public-repo-rls-hardening.sql`](./supabase/migrations/2026-11-28-public-repo-rls-hardening.sql)
 
 4. **Start the Development Server:**
    ```bash

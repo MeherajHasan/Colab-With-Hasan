@@ -9,8 +9,23 @@ import { collectAttachmentPaths, removeAttachmentFiles } from '@/lib/attachment-
 import { logActivity, quoteTitle } from '@/lib/activity';
 import { removeUserFromTaskAssignees } from '@/lib/task-assignees-server';
 import { check, idSchema, createProjectSchema, editProjectSchema } from '@/lib/validation';
+import { normalizeProjectDomains } from '@/lib/domains';
 
 // ---- Helpers ----
+
+function isMissingDomainsColumn(
+  error: { code?: string | null; message?: string | null } | null | undefined
+): boolean {
+  if (!error) return false;
+  const message = (error.message ?? '').toLowerCase();
+  if (!message.includes('domains')) return false;
+  return (
+    error.code === '42703' ||
+    error.code === 'PGRST204' ||
+    message.includes('does not exist') ||
+    message.includes('could not find')
+  );
+}
 
 async function requireOwner() {
   const supabase = await createClient();
@@ -27,7 +42,7 @@ async function requireOwner() {
     .eq('id', user.id)
     .single();
 
-  if (!profile || !profile.is_owner) {
+  if (!profile || !profile.is_owner || profile.is_active === false) {
     throw new Error('Unauthorized: Owner access required.');
   }
 
@@ -58,10 +73,12 @@ export async function createProject(data: {
   venueName?: string;
   overleafLink: string;
   collaboratorIds?: string[];
+  domains?: string[];
 }) {
   const input = check(createProjectSchema, data);
   if (input.error !== undefined) return { error: input.error };
   data = input.data;
+  const normalizedDomains = normalizeProjectDomains(input.data.domains);
 
   try {
     const { user, profile, admin } = await requireOwner();
@@ -73,6 +90,7 @@ export async function createProject(data: {
       overleaf_link: data.overleafLink,
       owner_id: user.id,
       published_venue_name: data.venueName || null,
+      domains: normalizedDomains,
     };
 
     if (data.journalTier) {
@@ -85,11 +103,21 @@ export async function createProject(data: {
       .select()
       .single();
 
-    if (error && error.message.includes('journal_tier')) {
-      delete insertPayload.journal_tier;
-      if (!insertPayload.published_venue_name && data.journalTier) {
-        insertPayload.published_venue_name = data.journalTier;
+    for (let attempt = 0; attempt < 2 && error; attempt++) {
+      if ('domains' in insertPayload && isMissingDomainsColumn(error)) {
+        delete insertPayload.domains;
+      } else if (
+        'journal_tier' in insertPayload &&
+        (error.message ?? '').toLowerCase().includes('journal_tier')
+      ) {
+        delete insertPayload.journal_tier;
+        if (!insertPayload.published_venue_name && data.journalTier) {
+          insertPayload.published_venue_name = data.journalTier;
+        }
+      } else {
+        break;
       }
+
       const res = await admin.from('projects').insert(insertPayload).select().single();
       project = res.data;
       error = res.error;
@@ -203,6 +231,20 @@ function describeProjectChanges(previous: Record<string, unknown>, next: Record<
   if (changed('overleaf_link')) changes.push('updated the paper link');
   if (changed('publication_link'))
     changes.push(str('publication_link') ? 'updated the publication link' : 'removed the publication link');
+  if ('domains' in next) {
+    const prevDomains = normalizeProjectDomains(previous.domains);
+    const nextDomains = normalizeProjectDomains(next.domains);
+    const domainsChanged =
+      prevDomains.length !== nextDomains.length ||
+      prevDomains.some((domain, index) => domain !== nextDomains[index]);
+    if (domainsChanged) {
+      changes.push(
+        nextDomains.length > 0
+          ? 'updated the research domains'
+          : 'cleared the research domains'
+      );
+    }
+  }
   return changes;
 }
 
@@ -217,6 +259,7 @@ export async function editProject(
     status?: string;
     publishedVenueName?: string;
     publicationLink?: string;
+    domains?: string[];
   }
 ) {
   if (check(idSchema, projectId).error) return { error: 'Invalid id.' };
@@ -231,6 +274,10 @@ export async function editProject(
       createAdminClient().from('projects').select('*').eq('id', projectId).maybeSingle(),
     ]);
     const previous = previousRes.data as Record<string, unknown> | null;
+    if (!previous) return { error: 'Project not found.' };
+    if (previous.archived_at != null) {
+      return { error: 'Archived projects cannot be edited.' };
+    }
 
     const updateData: Record<string, any> = {};
     if (data.name !== undefined) updateData.name = data.name;
@@ -245,17 +292,39 @@ export async function editProject(
       updateData.published_venue_name = data.publishedVenueName || null;
     if (data.publicationLink !== undefined)
       updateData.publication_link = data.publicationLink || null;
+    if (input.data.domains !== undefined) {
+      updateData.domains = normalizeProjectDomains(input.data.domains);
+    }
 
     let { error } = await admin
       .from('projects')
       .update(updateData)
       .eq('id', projectId);
 
-    if (error && error.message.includes('journal_tier')) {
-      delete updateData.journal_tier;
-      if (!updateData.published_venue_name && data.journalTier) {
-        updateData.published_venue_name = data.journalTier;
+    for (let attempt = 0; attempt < 2 && error; attempt++) {
+      if ('domains' in updateData && isMissingDomainsColumn(error)) {
+        delete updateData.domains;
+        if (Object.keys(updateData).length === 0) {
+          return {
+            error:
+              'Research domains are not enabled yet. Run the research domains SQL migration first.',
+          };
+        }
+      } else if (
+        'journal_tier' in updateData &&
+        (error.message ?? '').toLowerCase().includes('journal_tier')
+      ) {
+        delete updateData.journal_tier;
+        if (!updateData.published_venue_name && data.journalTier) {
+          updateData.published_venue_name = data.journalTier;
+        }
+        if (Object.keys(updateData).length === 0) {
+          break;
+        }
+      } else {
+        break;
       }
+
       const res = await admin.from('projects').update(updateData).eq('id', projectId);
       error = res.error;
     }
@@ -345,6 +414,16 @@ export async function addCollaborator(projectId: string, userId: string) {
   try {
     const { profile, admin } = await requireOwner();
 
+    const { data: activeProject } = await admin
+      .from('projects')
+      .select('id, archived_at')
+      .eq('id', projectId)
+      .maybeSingle();
+
+    if (!activeProject || activeProject.archived_at !== null) {
+      return { error: 'Cannot modify collaborators on an archived or missing project.' };
+    }
+
     const { error } = await admin.from('project_members').insert({
       project_id: projectId,
       user_id: userId,
@@ -410,6 +489,16 @@ export async function removeCollaborator(projectId: string, userId: string) {
 
   try {
     const { profile, admin } = await requireOwner();
+
+    const { data: activeProject } = await admin
+      .from('projects')
+      .select('id, archived_at')
+      .eq('id', projectId)
+      .maybeSingle();
+
+    if (!activeProject || activeProject.archived_at !== null) {
+      return { error: 'Cannot modify collaborators on an archived or missing project.' };
+    }
 
     // Remove membership
     const { error: removeError } = await admin

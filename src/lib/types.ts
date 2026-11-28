@@ -63,6 +63,8 @@ export interface Project {
   publication_link: string | null;
   owner_id: string;
   archived_at: string | null;
+  /** Predefined AI/ML research domains tagged on this project */
+  domains?: string[];
   /** Permanent (Owner-modifiable) Google Meet link shared across all meetings in this project */
   meeting_link?: string | null;
   /** Whether Lumi AI indexing & assistant features are enabled for this project (default true) */

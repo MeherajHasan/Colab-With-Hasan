@@ -1,11 +1,19 @@
 'use client';
 
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useId, useMemo, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { motion } from 'framer-motion';
 import { createClient } from '@/lib/supabase/client';
 import { isSupabaseConfigured } from '@/lib/supabase/config';
-import { Plus, UserPlus, SlidersHorizontal } from 'lucide-react';
+import {
+  Plus,
+  UserPlus,
+  SlidersHorizontal,
+  Layers,
+  RotateCcw,
+  Search,
+  X,
+} from 'lucide-react';
 import { CollaboratorBadge, PageHeader, type StatCardItem } from '@/components/ui';
 import { LumiAvatar } from '@/components/ai/LumiAvatar';
 import { AskLumiDrawer } from '@/components/ai/AskLumiDrawer';
@@ -18,12 +26,23 @@ import { PageTransition } from '@/components/layout/PageTransition';
 import { ProjectCard } from '@/components/dashboard/ProjectCard';
 import { AddUserModal } from '@/components/modals/AddUserModal';
 import { CreateProjectModal } from '@/components/modals/CreateProjectModal';
+import {
+  RESEARCH_DOMAINS,
+  normalizeProjectDomains,
+  type ResearchDomain,
+} from '@/lib/domains';
+import {
+  createProjectSearchIndex,
+  matchIndexedProjectSearch,
+  type ProjectSearchMatchHint,
+} from '@/lib/project-search';
 import type { Profile, ProjectStatus, TargetVenue } from '@/lib/types';
 
 interface EnrichedProject {
   id: string;
   name: string;
   description: string | null;
+  domains?: string[];
   target_venue: TargetVenue;
   journal_tier?: string | null;
   overleaf_link: string;
@@ -31,6 +50,7 @@ interface EnrichedProject {
   published_venue_name: string | null;
   publication_link: string | null;
   owner_id: string;
+  ownerName?: string | null;
   archived_at: string | null;
   created_at: string;
   updated_at: string;
@@ -68,6 +88,8 @@ const venueOptions: { label: string; value: VenueFilter }[] = [
   { label: 'Journal (Q4)', value: 'Q4' },
 ];
 
+const DOMAIN_PREVIEW_LIMIT = 8;
+
 const statusOptions: (ProjectStatus | 'All')[] = [
   'All',
   'Ongoing',
@@ -83,6 +105,9 @@ export function DashboardContent({
   projects,
   allCollaborators,
 }: DashboardContentProps) {
+  const [searchQuery, setSearchQuery] = useState('');
+  const [domainFilters, setDomainFilters] = useState<ResearchDomain[]>([]);
+  const [showAllDomains, setShowAllDomains] = useState(false);
   const [venueFilter, setVenueFilter] = useState<VenueFilter>('All');
   const [statusFilter, setStatusFilter] = useState<ProjectStatus | 'All'>('All');
   const [showAddUser, setShowAddUser] = useState(false);
@@ -91,11 +116,48 @@ export function DashboardContent({
   const [showLumiIntro, setShowLumiIntro] = useState(false);
   const [introChecked, setIntroChecked] = useState(false);
   const hasActiveOverlayRef = useRef(false);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const searchInputId = useId();
   const router = useRouter();
 
   useEffect(() => {
-    hasActiveOverlayRef.current = showAddUser || showCreateProject || showAskLumi;
-  }, [showAddUser, showCreateProject, showAskLumi]);
+    hasActiveOverlayRef.current =
+      showAddUser || showCreateProject || showAskLumi || showLumiIntro;
+  }, [showAddUser, showCreateProject, showAskLumi, showLumiIntro]);
+
+  // Press "/" anywhere on the dashboard (when not typing, composing, or inside any modal/dialog) to jump to project search
+  useEffect(() => {
+    function handleKeyDown(e: KeyboardEvent) {
+      if (
+        e.key !== '/' ||
+        e.defaultPrevented ||
+        e.isComposing ||
+        e.metaKey ||
+        e.ctrlKey ||
+        e.altKey ||
+        hasActiveOverlayRef.current ||
+        document.querySelector('[aria-modal="true"], [role="dialog"]')
+      ) {
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (searchInputRef.current) {
+        e.preventDefault();
+        searchInputRef.current.focus();
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
 
   // Show the centered Lumi welcome spotlight once per website visit on /dashboard.
   // Deferring the check into requestAnimationFrame keeps SSR hydration clean,
@@ -202,39 +264,156 @@ export function DashboardContent({
     };
   }, [profile.id, projectIdsKey, router]);
 
-  // Apply filters
-  const filteredProjects = projects.filter((p) => {
-    if (venueFilter !== 'All') {
-      const isJournal =
-        p.target_venue === 'International Journals' ||
-        p.target_venue === 'Journal';
-      const isIntlConf =
-        p.target_venue === 'International Conferences' ||
-        p.target_venue === 'International Conference';
-      const isAStarConf =
-        p.target_venue === 'A* Conferences' ||
-        p.target_venue === 'A* Conference';
-
-      const tier =
-        p.journal_tier ||
-        (isJournal &&
-        ['Q1', 'Q2', 'Q3', 'Q4'].includes(p.published_venue_name || '')
-          ? p.published_venue_name
-          : null);
-
-      if (venueFilter === 'International Journals') {
-        if (!isJournal) return false;
-      } else if (venueFilter === 'International Conferences') {
-        if (!isIntlConf) return false;
-      } else if (venueFilter === 'A* Conferences') {
-        if (!isAStarConf) return false;
-      } else if (['Q1', 'Q2', 'Q3', 'Q4'].includes(venueFilter)) {
-        if (!isJournal || tier !== venueFilter) return false;
+  // Derive available domains strictly from this user's visible projects (in canonical order)
+  const availableDomains = useMemo(() => {
+    const present = new Set<ResearchDomain>();
+    for (const p of projects) {
+      for (const d of normalizeProjectDomains(p.domains)) {
+        present.add(d);
       }
     }
-    if (statusFilter !== 'All' && p.status !== statusFilter) return false;
-    return true;
-  });
+    return RESEARCH_DOMAINS.filter((d) => present.has(d));
+  }, [projects]);
+
+  // Drop stale selections cleanly if a Realtime update removes a domain from all visible projects
+  const activeDomainFilters = useMemo(
+    () => domainFilters.filter((d) => availableDomains.includes(d)),
+    [domainFilters, availableDomains]
+  );
+
+  const visibleDomainPills = useMemo(() => {
+    if (showAllDomains || availableDomains.length <= DOMAIN_PREVIEW_LIMIT) {
+      return availableDomains;
+    }
+    const visibleSet = new Set<ResearchDomain>(
+      availableDomains.slice(0, DOMAIN_PREVIEW_LIMIT)
+    );
+    for (const active of activeDomainFilters) {
+      visibleSet.add(active);
+    }
+    return availableDomains.filter((d) => visibleSet.has(d));
+  }, [availableDomains, activeDomainFilters, showAllDomains]);
+
+  const hiddenDomainCount = Math.max(
+    0,
+    availableDomains.length - visibleDomainPills.length
+  );
+
+  function toggleDomainFilter(domain: ResearchDomain) {
+    setDomainFilters((prev) => {
+      const valid = prev.filter((d) => availableDomains.includes(d));
+      return valid.includes(domain)
+        ? valid.filter((d) => d !== domain)
+        : [...valid, domain];
+    });
+  }
+
+  const trimmedSearchQuery = searchQuery.trim();
+  const hasSearchQuery = trimmedSearchQuery.length > 0;
+  const hasCategoryFilters =
+    activeDomainFilters.length > 0 ||
+    venueFilter !== 'All' ||
+    statusFilter !== 'All';
+  const hasActiveFilters = hasSearchQuery || hasCategoryFilters;
+
+  function resetFilters() {
+    setSearchQuery('');
+    setDomainFilters([]);
+    setVenueFilter('All');
+    setStatusFilter('All');
+  }
+
+  // Precompute plain-text descriptions & search haystacks once per project list change
+  // so typing in the search bar never re-strips Markdown on every keystroke.
+  const indexedProjects = useMemo(
+    () =>
+      projects.map((project, index) => ({
+        project,
+        index,
+        searchEntry: createProjectSearchIndex(project, {
+          includeMemberEmails: profile.is_owner,
+        }),
+      })),
+    [projects, profile.is_owner]
+  );
+
+  // Apply search + Domain → Venue → Status filters (strictly scoped to this user's authorized projects)
+  const filteredEntries = useMemo(() => {
+    const matched: {
+      project: EnrichedProject;
+      plainDescription: string;
+      score: number;
+      index: number;
+      matchHint: ProjectSearchMatchHint | null;
+    }[] = [];
+
+    for (const { project: p, index, searchEntry } of indexedProjects) {
+      const matchesDomain =
+        activeDomainFilters.length === 0 ||
+        normalizeProjectDomains(p.domains).some((d) =>
+          activeDomainFilters.includes(d)
+        );
+      if (!matchesDomain) continue;
+
+      if (venueFilter !== 'All') {
+        const isJournal =
+          p.target_venue === 'International Journals' ||
+          p.target_venue === 'Journal';
+        const isIntlConf =
+          p.target_venue === 'International Conferences' ||
+          p.target_venue === 'International Conference';
+        const isAStarConf =
+          p.target_venue === 'A* Conferences' ||
+          p.target_venue === 'A* Conference';
+
+        const tier = isJournal
+          ? p.journal_tier ||
+            (['Q1', 'Q2', 'Q3', 'Q4'].includes(p.published_venue_name || '')
+              ? p.published_venue_name
+              : null)
+          : null;
+
+        if (venueFilter === 'International Journals') {
+          if (!isJournal) continue;
+        } else if (venueFilter === 'International Conferences') {
+          if (!isIntlConf) continue;
+        } else if (venueFilter === 'A* Conferences') {
+          if (!isAStarConf) continue;
+        } else if (['Q1', 'Q2', 'Q3', 'Q4'].includes(venueFilter)) {
+          if (!isJournal || tier !== venueFilter) continue;
+        }
+      }
+
+      if (statusFilter !== 'All' && p.status !== statusFilter) continue;
+
+      const searchResult = matchIndexedProjectSearch(
+        searchEntry,
+        trimmedSearchQuery
+      );
+      if (!searchResult.matches) continue;
+
+      matched.push({
+        project: p,
+        plainDescription: searchEntry.plainDescription,
+        score: searchResult.score,
+        index,
+        matchHint: searchResult.matchHint,
+      });
+    }
+
+    if (hasSearchQuery) {
+      matched.sort((a, b) => b.score - a.score || a.index - b.index);
+    }
+
+    return matched;
+  }, [
+    indexedProjects,
+    activeDomainFilters,
+    venueFilter,
+    statusFilter,
+    trimmedSearchQuery,
+    hasSearchQuery,
+  ]);
 
   // Summary metrics for the editorial header (non-clickable stat cards)
   const totalTasks = projects.reduce(
@@ -329,14 +508,153 @@ export function DashboardContent({
         }
       />
 
-      {/* Filter bar with animated layoutId pills */}
+      {/* Search & Filter bar: Search → Domain → Venue → Status */}
       <section
-        aria-label="Filter projects"
+        aria-label="Search and filter projects"
         className="mb-7 rounded-[2px] border border-hairline bg-surface/90 p-3.5 sm:p-4 space-y-3"
       >
-        <div className="flex flex-wrap items-center gap-2">
+        {/* Row 0 — Project Search (Owner & Collaborators) */}
+        <div className="border-b border-hairline pb-3 flex flex-col sm:flex-row sm:items-center gap-2.5">
+          <div className="relative flex-1">
+            <label htmlFor={searchInputId} className="sr-only">
+              Search projects by title, keyword, journal, conference, domain, or collaborator
+            </label>
+            <Search
+              size={15}
+              aria-hidden="true"
+              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-signal"
+            />
+            <input
+              ref={searchInputRef}
+              id={searchInputId}
+              type="text"
+              role="searchbox"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  if (searchQuery) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setSearchQuery('');
+                  } else {
+                    searchInputRef.current?.blur();
+                  }
+                }
+              }}
+              placeholder="Search by title, keyword, journal/conference, domain, or collaborator…"
+              autoComplete="off"
+              spellCheck={false}
+              className="w-full min-h-[40px] rounded-[2px] !border-signal/35 hover:!border-signal/65 focus:!border-signal bg-paper !pl-9 !pr-10 !py-1.5 font-display !text-xs sm:!text-sm text-ink transition-colors"
+            />
+            {searchQuery ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  searchInputRef.current?.focus();
+                }}
+                aria-label="Clear search"
+                title="Clear search (Esc)"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex items-center justify-center w-7 h-7 rounded-[2px] text-slate hover:text-ink hover:bg-surface transition-colors cursor-pointer"
+              >
+                <X size={14} aria-hidden="true" />
+              </button>
+            ) : (
+              <kbd
+                aria-hidden="true"
+                className="hidden sm:inline-flex items-center justify-center pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 px-1.5 py-0.5 rounded-[2px] border border-hairline bg-surface font-display text-[10px] font-medium text-slate"
+              >
+                /
+              </kbd>
+            )}
+          </div>
+
+          {/* Permanently mounted live region so screen readers reliably announce filtering and resets */}
+          <div role="status" aria-atomic="true" className="sr-only">
+            {hasActiveFilters
+              ? `Showing ${filteredEntries.length} of ${projects.length} project${projects.length === 1 ? '' : 's'}`
+              : `Showing all ${projects.length} project${projects.length === 1 ? '' : 's'}`}
+          </div>
+
+          {hasActiveFilters && (
+            <div
+              aria-hidden="true"
+              className="flex items-center justify-between sm:justify-end gap-2 shrink-0"
+            >
+              <span className="font-display tabular-nums text-xs text-slate px-2 py-1 rounded-[2px] border border-hairline bg-paper">
+                Showing <span className="font-semibold text-ink">{filteredEntries.length}</span> of{' '}
+                <span className="font-semibold text-ink">{projects.length}</span>
+              </span>
+            </div>
+          )}
+        </div>
+
+        {/* Row 1 — Domain (multi-select) */}
+        <div className="border-b border-hairline pb-3 flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1.5 font-display text-xs font-medium text-slate mr-1">
-            <SlidersHorizontal size={13} className="text-signal" />
+            <Layers size={13} className="text-signal" aria-hidden="true" />
+            <span>Domain</span>
+          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              aria-pressed={activeDomainFilters.length === 0}
+              onClick={() => setDomainFilters([])}
+              className={`px-2.5 py-1.5 min-h-[34px] rounded-[2px] border font-display text-xs font-medium transition-colors cursor-pointer ${
+                activeDomainFilters.length === 0
+                  ? 'bg-signal-solid text-white border-signal-solid'
+                  : 'text-slate hover:text-ink border-hairline bg-paper hover:border-signal/50'
+              }`}
+            >
+              All Domains
+            </button>
+            {availableDomains.length > 0 ? (
+              <>
+                {visibleDomainPills.map((domain) => {
+                  const selected = activeDomainFilters.includes(domain);
+                  return (
+                    <button
+                      key={domain}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => toggleDomainFilter(domain)}
+                      className={`px-2.5 py-1.5 min-h-[34px] rounded-[2px] border font-display text-xs font-medium transition-colors cursor-pointer ${
+                        selected
+                          ? 'bg-signal-solid text-white border-signal-solid'
+                          : 'text-slate hover:text-ink border-hairline bg-paper hover:border-signal/50'
+                      }`}
+                    >
+                      {domain}
+                    </button>
+                  );
+                })}
+                {availableDomains.length > DOMAIN_PREVIEW_LIMIT &&
+                  (showAllDomains || hiddenDomainCount > 0) && (
+                    <button
+                      type="button"
+                      aria-expanded={showAllDomains}
+                      onClick={() => setShowAllDomains((prev) => !prev)}
+                      className="px-2.5 py-1.5 min-h-[34px] rounded-[2px] border border-dashed border-hairline bg-paper/70 font-display text-xs font-medium text-signal hover:border-signal/60 hover:bg-signal-dim/40 transition-colors cursor-pointer"
+                    >
+                      {showAllDomains
+                        ? 'Show less'
+                        : `Show more (+${hiddenDomainCount})`}
+                    </button>
+                  )}
+              </>
+            ) : (
+              <span className="font-serif text-xs text-slate ml-1">
+                No domains tagged yet
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* Row 2 — Venue */}
+        <div className="border-b border-hairline pb-3 flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 font-display text-xs font-medium text-slate mr-1">
+            <SlidersHorizontal size={13} className="text-signal" aria-hidden="true" />
             <span>Venue</span>
           </span>
           <div className="flex flex-wrap gap-1.5">
@@ -346,6 +664,7 @@ export function DashboardContent({
                 <button
                   key={opt.value}
                   type="button"
+                  aria-pressed={selected}
                   onClick={() => setVenueFilter(opt.value)}
                   className={`relative px-2.5 py-1.5 min-h-[34px] rounded-[2px] font-display text-xs font-medium transition-colors cursor-pointer ${
                     selected
@@ -367,18 +686,20 @@ export function DashboardContent({
           </div>
         </div>
 
-        <div className="border-t border-hairline pt-3 flex flex-wrap items-center gap-2">
+        {/* Row 3 — Status */}
+        <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1.5 font-display text-xs font-medium text-slate mr-1">
             <span className="w-1.5 h-1.5 bg-signal inline-block" aria-hidden="true" />
             <span>Status</span>
           </span>
-          <div className="flex flex-wrap gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5 flex-1">
             {statusOptions.map((status) => {
               const selected = statusFilter === status;
               return (
                 <button
                   key={status}
                   type="button"
+                  aria-pressed={selected}
                   onClick={() => setStatusFilter(status)}
                   className={`relative px-2.5 py-1.5 min-h-[34px] rounded-[2px] font-display text-xs font-medium transition-colors cursor-pointer ${
                     selected
@@ -398,37 +719,61 @@ export function DashboardContent({
               );
             })}
           </div>
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={resetFilters}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[34px] rounded-[2px] border border-hairline bg-paper font-display text-xs font-medium text-slate hover:text-ink hover:border-signal/50 transition-colors cursor-pointer ml-auto"
+            >
+              <RotateCcw size={12} className="text-signal" aria-hidden="true" />
+              <span>
+                {hasSearchQuery && hasCategoryFilters
+                  ? 'Reset search & filters'
+                  : hasSearchQuery
+                    ? 'Clear search'
+                    : 'Reset filters'}
+              </span>
+            </button>
+          )}
         </div>
       </section>
 
       {/* Project grid */}
-      {filteredProjects.length > 0 ? (
+      {filteredEntries.length > 0 ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {filteredProjects.map((project) => (
+          {filteredEntries.map(({ project, plainDescription, matchHint }) => (
             <ProjectCard
               key={project.id}
               project={project}
               isOwner={profile.is_owner}
+              plainDescription={plainDescription}
+              searchMatchHint={matchHint}
             />
           ))}
         </div>
       ) : (
         <div className="card text-center py-16">
-          <p className="font-display text-ink text-lg font-semibold mb-1.5">
+          <p className="font-display text-ink text-lg font-semibold mb-1.5 break-words">
             {projects.length === 0
               ? profile.is_owner
                 ? 'No projects yet'
                 : 'No projects assigned to you yet'
-              : 'No projects match the current filters'}
+              : hasSearchQuery && hasCategoryFilters
+                ? `No projects match "${trimmedSearchQuery}" with the current filters`
+                : hasSearchQuery
+                  ? `No projects match "${trimmedSearchQuery}"`
+                  : 'No projects match the current filters'}
           </p>
           <p className="font-serif text-slate text-sm">
             {projects.length === 0 && profile.is_owner
               ? 'Create your first research project to begin coordinating milestones.'
               : projects.length === 0
                 ? 'Contact your project owner for an invitation.'
-                : 'Try adjusting the venue or status filters above.'}
+                : hasSearchQuery
+                  ? 'Try another title, keyword, journal/conference name, domain, or collaborator name.'
+                  : 'Try adjusting the domain, venue, or status filters above.'}
           </p>
-          {projects.length === 0 && profile.is_owner && (
+          {projects.length === 0 && profile.is_owner ? (
             <button
               type="button"
               className="btn btn-primary mt-5"
@@ -437,6 +782,38 @@ export function DashboardContent({
               <Plus size={16} />
               <span>Create project</span>
             </button>
+          ) : (
+            hasActiveFilters && (
+              <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+                {hasSearchQuery && hasCategoryFilters && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => {
+                      setSearchQuery('');
+                      searchInputRef.current?.focus();
+                    }}
+                  >
+                    <X size={14} />
+                    <span>Clear search</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={resetFilters}
+                >
+                  <RotateCcw size={14} />
+                  <span>
+                    {hasSearchQuery && hasCategoryFilters
+                      ? 'Reset search & filters'
+                      : hasSearchQuery
+                        ? 'Clear search'
+                        : 'Reset filters'}
+                  </span>
+                </button>
+              </div>
+            )
           )}
         </div>
       )}

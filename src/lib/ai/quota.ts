@@ -1,6 +1,7 @@
 import 'server-only';
 import { createClient } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/admin';
+import { normalizeProjectDomains } from '@/lib/domains';
 import { idSchema } from '@/lib/validation';
 import type { AiProviderName } from '@/lib/types';
 
@@ -51,6 +52,28 @@ export function isMissingAiTable(
   );
 }
 
+const PROJECT_AI_BASE_SELECT =
+  'id, name, description, target_venue, journal_tier, published_venue_name, publication_link, overleaf_link, status, owner_id, archived_at';
+
+/**
+ * Detects Postgres / PostgREST errors raised when `projects.domains` has not
+ * been migrated yet (`42703` undefined column, `PGRST204` schema cache miss,
+ * or missing-column error phrasing referencing `domains`).
+ */
+function isMissingDomainsColumn(
+  error: { code?: string; message?: string } | null | undefined
+): boolean {
+  if (!error) return false;
+  const msg = (error.message ?? '').toLowerCase();
+  if (!msg.includes('domains')) return false;
+  return (
+    error.code === '42703' ||
+    error.code === 'PGRST204' ||
+    msg.includes('does not exist') ||
+    msg.includes('could not find')
+  );
+}
+
 export interface ProjectAiProfile {
   id: string;
   display_name: string;
@@ -72,6 +95,7 @@ export interface ProjectAiSummary {
   owner_id: string;
   archived_at: string | null;
   ai_enabled: boolean;
+  domains?: string[];
 }
 
 export type ProjectAiAccessResult =
@@ -157,29 +181,43 @@ export async function assertProjectAiAccess(
   let projectRow: Record<string, unknown> | null = null;
   let aiEnabled = true;
 
-  const { data: withAiFlag, error: projectError } = await admin
+  const { data: withAiAndDomains, error: projectError } = await admin
     .from('projects')
-    .select(
-      'id, name, description, target_venue, journal_tier, published_venue_name, publication_link, overleaf_link, status, owner_id, archived_at, ai_enabled'
-    )
+    .select(`${PROJECT_AI_BASE_SELECT}, ai_enabled, domains`)
     .eq('id', projectId)
     .maybeSingle();
 
-  if (projectError && isMissingAiTable(projectError)) {
-    // Pre-migration fallback: query without ai_enabled and default to true
-    const { data: legacyProject } = await admin
+  if (projectError && (isMissingDomainsColumn(projectError) || isMissingAiTable(projectError))) {
+    // Pre-migration fallback step 1: retry WITH `ai_enabled` and WITHOUT `domains`
+    // so a missing `domains` column NEVER bypasses `ai_enabled = false`.
+    const { data: withAiOnly, error: withAiOnlyError } = await admin
       .from('projects')
-      .select(
-        'id, name, description, target_venue, journal_tier, published_venue_name, publication_link, overleaf_link, status, owner_id, archived_at'
-      )
+      .select(`${PROJECT_AI_BASE_SELECT}, ai_enabled`)
       .eq('id', projectId)
       .maybeSingle();
-    projectRow = legacyProject as Record<string, unknown> | null;
-    aiEnabled = true;
+
+    if (!withAiOnlyError) {
+      projectRow = withAiOnly as Record<string, unknown> | null;
+      aiEnabled = projectRow?.ai_enabled !== false;
+    } else if (isMissingAiTable(withAiOnlyError)) {
+      // Pre-migration fallback step 2: `ai_enabled` itself is missing — query legacy columns
+      const { data: legacyProject, error: legacyError } = await admin
+        .from('projects')
+        .select(PROJECT_AI_BASE_SELECT)
+        .eq('id', projectId)
+        .maybeSingle();
+      if (legacyError) {
+        return { ok: false, status: 500, error: 'Could not load project details.' };
+      }
+      projectRow = legacyProject as Record<string, unknown> | null;
+      aiEnabled = true;
+    } else {
+      return { ok: false, status: 500, error: 'Could not load project details.' };
+    }
   } else if (projectError) {
     return { ok: false, status: 500, error: 'Could not load project details.' };
   } else {
-    projectRow = withAiFlag as Record<string, unknown> | null;
+    projectRow = withAiAndDomains as Record<string, unknown> | null;
     aiEnabled = projectRow?.ai_enabled !== false;
   }
 
@@ -200,6 +238,7 @@ export async function assertProjectAiAccess(
     owner_id: (projectRow.owner_id as string) || '',
     archived_at: (projectRow.archived_at as string | null) ?? null,
     ai_enabled: aiEnabled,
+    domains: normalizeProjectDomains(projectRow.domains),
   };
 
   if (opts?.allowArchived !== true && project.archived_at !== null) {
@@ -309,43 +348,49 @@ export async function assertWorkspaceAiAccess(): Promise<WorkspaceAiAccessResult
   let projectRows: Array<Record<string, unknown>> = [];
   let hasAiEnabledCol = true;
 
-  let query = admin
-    .from('projects')
-    .select(
-      'id, name, description, target_venue, journal_tier, published_venue_name, publication_link, overleaf_link, status, owner_id, archived_at, ai_enabled'
-    )
-    .is('archived_at', null)
-    .order('updated_at', { ascending: false });
-
-  if (memberProjectIds !== null) {
-    query = query.in('id', memberProjectIds);
-  }
-
-  const { data: withAiCol, error: projError } = await query;
-
-  if (projError && isMissingAiTable(projError)) {
-    hasAiEnabledCol = false;
-    let legacyQuery = admin
+  const runWorkspaceProjectsQuery = <TColumns extends string>(columns: TColumns) => {
+    let q = admin
       .from('projects')
-      .select(
-        'id, name, description, target_venue, journal_tier, published_venue_name, publication_link, overleaf_link, status, owner_id, archived_at'
-      )
+      .select(columns)
       .is('archived_at', null)
       .order('updated_at', { ascending: false });
-
     if (memberProjectIds !== null) {
-      legacyQuery = legacyQuery.in('id', memberProjectIds);
+      q = q.in('id', memberProjectIds);
     }
+    return q;
+  };
 
-    const { data: legacyProjects, error: legacyError } = await legacyQuery;
-    if (legacyError) {
+  const { data: withAiAndDomains, error: projError } = await runWorkspaceProjectsQuery(
+    `${PROJECT_AI_BASE_SELECT}, ai_enabled, domains`
+  );
+
+  if (projError && (isMissingDomainsColumn(projError) || isMissingAiTable(projError))) {
+    // Pre-migration fallback step 1: retry WITH `ai_enabled` and WITHOUT `domains`
+    // so `ai_enabled = false` projects remain strictly excluded if only `domains` is missing.
+    const { data: withAiOnly, error: withAiOnlyError } = await runWorkspaceProjectsQuery(
+      `${PROJECT_AI_BASE_SELECT}, ai_enabled`
+    );
+
+    if (!withAiOnlyError) {
+      hasAiEnabledCol = true;
+      projectRows = (withAiOnly ?? []) as Array<Record<string, unknown>>;
+    } else if (isMissingAiTable(withAiOnlyError)) {
+      // Pre-migration fallback step 2: `ai_enabled` itself is missing — query legacy columns
+      hasAiEnabledCol = false;
+      const { data: legacyProjects, error: legacyError } = await runWorkspaceProjectsQuery(
+        PROJECT_AI_BASE_SELECT
+      );
+      if (legacyError) {
+        return { ok: false, status: 500, error: 'Could not load accessible projects.' };
+      }
+      projectRows = (legacyProjects ?? []) as Array<Record<string, unknown>>;
+    } else {
       return { ok: false, status: 500, error: 'Could not load accessible projects.' };
     }
-    projectRows = (legacyProjects ?? []) as Array<Record<string, unknown>>;
   } else if (projError) {
     return { ok: false, status: 500, error: 'Could not load accessible projects.' };
   } else {
-    projectRows = (withAiCol ?? []) as Array<Record<string, unknown>>;
+    projectRows = (withAiAndDomains ?? []) as Array<Record<string, unknown>>;
   }
 
   const mapped: ProjectAiSummary[] = projectRows.map((row) => ({
@@ -361,6 +406,7 @@ export async function assertWorkspaceAiAccess(): Promise<WorkspaceAiAccessResult
     owner_id: (row.owner_id as string) || '',
     archived_at: (row.archived_at as string | null) ?? null,
     ai_enabled: hasAiEnabledCol ? row.ai_enabled !== false : true,
+    domains: normalizeProjectDomains(row.domains),
   }));
 
   const aiEnabledProjects = mapped.filter((p) => p.ai_enabled !== false);

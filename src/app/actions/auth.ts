@@ -18,7 +18,7 @@ import {
 // ---- Helpers ----
 
 function generateOtp(): string {
-  return crypto.randomInt(100000, 999999).toString();
+  return crypto.randomInt(100000, 1000000).toString();
 }
 
 function hashOtp(code: string): string {
@@ -40,6 +40,7 @@ async function getCallerProfile() {
     .single();
 
   if (!profile) throw new Error('Profile not found.');
+  if (profile.is_active === false) throw new Error('Account is deactivated.');
   return profile;
 }
 
@@ -302,9 +303,9 @@ export async function verifyOtpAndSetPassword(data: {
   const admin = createAdminClient();
 
   // Find the user
-  const profile = await findProfileByEmail(admin, data.email, 'id');
+  const profile = await findProfileByEmail(admin, data.email, 'id, is_active');
 
-  if (!profile) {
+  if (!profile || profile.is_active === false) {
     return { error: 'Invalid code or email.' };
   }
 
@@ -371,8 +372,21 @@ export async function deactivateUser(userId: string) {
   if (check(idSchema, userId).error) return { error: 'Invalid id.' };
 
   try {
-    await requireOwner();
+    const caller = await requireOwner();
+    if (userId === caller.id) {
+      return { error: 'You cannot deactivate your own owner account.' };
+    }
     const admin = createAdminClient();
+    const { data: target } = await admin
+      .from('profiles')
+      .select('id, is_owner')
+      .eq('id', userId)
+      .maybeSingle();
+
+    if (!target) return { error: 'User not found.' };
+    if (target.is_owner) {
+      return { error: 'Owner accounts cannot be deactivated.' };
+    }
 
     await admin
       .from('profiles')

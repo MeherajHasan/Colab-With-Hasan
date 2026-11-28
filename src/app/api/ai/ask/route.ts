@@ -297,6 +297,9 @@ export async function POST(request: Request) {
         [
           `Name: ${project.name}`,
           `Status: ${project.status}`,
+          ...(project.domains && project.domains.length > 0
+            ? [`Research Domains: ${project.domains.join(', ')}`]
+            : []),
           ...(venueLine ? [`Target Venue: ${venueLine}`] : []),
           ...(project.published_venue_name
             ? [`Submitted / Published Venue: ${project.published_venue_name}`]

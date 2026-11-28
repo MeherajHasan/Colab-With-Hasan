@@ -21,10 +21,16 @@
 # production
 /build
 
-# misc & OS
+# misc, OS & sensitive backup artifacts
 .DS_Store
 *.pem
+*.key
+*.gpg
+*.dump
+*.sql.bak
 *.log
+backup/
+scratch/
 
 # IDE & Editor files
 .vscode/
@@ -35,6 +41,8 @@
 # AI agent & skill folders
 skills/
 .agents/
+.claude/
+.cursor/
 CLAUDE.md
 GEMINI.md
 TODO.md

@@ -5,7 +5,8 @@ import { DashboardContent } from './DashboardContent';
 import { isSupabaseConfigured } from '@/lib/supabase/config';
 import { fetchTaskAssigneesMap } from '@/lib/task-assignees-server';
 import { hasUserCompleted, isUserAssigned } from '@/lib/task-assignees';
-import type { Task } from '@/lib/types';
+import { normalizeProjectDomains, type ResearchDomain } from '@/lib/domains';
+import type { Profile, Task } from '@/lib/types';
 import {
   mockOwnerProfile,
   mockProjects,
@@ -13,6 +14,12 @@ import {
   mockTasks,
   mockAllProfiles,
 } from '@/lib/mock-data';
+
+const PREVIEW_PROJECT_DOMAINS: Record<string, readonly ResearchDomain[]> = {
+  'proj-1': ['Quantum ML (QML)', 'PINNs / Scientific ML'],
+  'proj-2': ['Medical AI', 'LLMs', 'Multimodal AI', 'RAG & Agentic AI'],
+  'proj-3': ['Federated Learning', 'Optimization & Efficient AI'],
+};
 
 export const dynamic = 'force-dynamic';
 
@@ -39,6 +46,10 @@ export default async function DashboardPage() {
 
       return {
         ...project,
+        domains: normalizeProjectDomains(
+          project.domains ?? PREVIEW_PROJECT_DOMAINS[project.id] ?? []
+        ),
+        ownerName: mockOwnerProfile.display_name,
         members,
         taskCount,
         completedTaskCount,
@@ -136,15 +147,23 @@ export default async function DashboardPage() {
     }
   }
 
-  // Fetch members, tasks, and collaborators in parallel
+  // Fetch members, tasks, collaborators, and project owner names in parallel
   const projectIds = projects.map((p) => p.id);
   const targetIds = projectIds.length > 0 ? projectIds : ['00000000-0000-0000-0000-000000000000'];
+  const uniqueOwnerIds = Array.from(
+    new Set(projects.map((p) => p.owner_id).filter(Boolean))
+  ) as string[];
 
-  const [allMembersRes, allTasksRes, allProfilesRes] = await Promise.all([
-    admin
-      .from('project_members')
-      .select('project_id, user_id, profiles(id, email, display_name, is_active, is_owner, avatar_url)')
-      .in('project_id', targetIds),
+  const [allMembersRes, allTasksRes, allProfilesRes, ownerProfilesRes] = await Promise.all([
+    profile.is_owner
+      ? admin
+          .from('project_members')
+          .select('project_id, user_id, profiles(id, email, display_name, is_active, is_owner, avatar_url)')
+          .in('project_id', targetIds)
+      : admin
+          .from('project_members')
+          .select('project_id, user_id, profiles(id, display_name, is_active, is_owner, avatar_url)')
+          .in('project_id', targetIds),
     admin
       .from('tasks')
       .select('id, project_id, status, assigned_to, completed_at, completed_by, created_at')
@@ -153,11 +172,22 @@ export default async function DashboardPage() {
     profile.is_owner
       ? admin.from('profiles').select('*').eq('is_owner', false).order('display_name')
       : Promise.resolve({ data: [] }),
+    !profile.is_owner && uniqueOwnerIds.length > 0
+      ? admin.from('profiles').select('id, display_name').in('id', uniqueOwnerIds)
+      : Promise.resolve({ data: [] }),
   ]);
 
   const allMembers = allMembersRes.data || [];
   const rawTasks = allTasksRes.data || [];
   const allProfiles = allProfilesRes.data || [];
+  const ownerNameById = new Map<string, string>(
+    profile.is_owner
+      ? [[profile.id, profile.display_name]]
+      : (ownerProfilesRes.data || []).map((o) => [
+          o.id as string,
+          (o.display_name as string) || '',
+        ])
+  );
 
   // Load multi-assignee rows for accurate per-collaborator progress (Model B)
   const assigneesMap = await fetchTaskAssigneesMap(
@@ -171,10 +201,22 @@ export default async function DashboardPage() {
 
   // Build enriched project data
   const enrichedProjects = projects.map((project) => {
-    const members = (allMembers || [])
+    const members: Profile[] = (allMembers || [])
       .filter((m) => m.project_id === project.id)
-      .map((m) => (m as any).profiles)
-      .filter(Boolean);
+      .map((m): Profile | null => {
+        const joined = (m as unknown as { profiles?: Partial<Profile> | null }).profiles;
+        if (!joined || !joined.id) return null;
+        return {
+          id: joined.id,
+          email: profile.is_owner ? joined.email || '' : '',
+          display_name: joined.display_name || '',
+          is_active: Boolean(joined.is_active),
+          is_owner: Boolean(joined.is_owner),
+          avatar_url: joined.avatar_url ?? null,
+          created_at: joined.created_at || '',
+        };
+      })
+      .filter((m): m is Profile => m !== null);
 
     const projectTasks = allTasks.filter((t) => t.project_id === project.id);
 
@@ -192,6 +234,8 @@ export default async function DashboardPage() {
 
     return {
       ...project,
+      domains: normalizeProjectDomains(project.domains),
+      ownerName: ownerNameById.get(project.owner_id) || null,
       members,
       taskCount,
       completedTaskCount,
@@ -201,14 +245,14 @@ export default async function DashboardPage() {
   });
 
   // For Owner: get all unique collaborators across all projects
-  let allCollaborators: any[] = [];
+  let allCollaborators: (Profile & { projectNames: string[] })[] = [];
   if (profile.is_owner && allProfiles.length > 0) {
-    allCollaborators = allProfiles.map((p) => ({
+    allCollaborators = (allProfiles as Profile[]).map((p) => ({
       ...p,
       projectNames: (allMembers || [])
         .filter((m) => m.user_id === p.id)
         .map((m) => projects.find((proj) => proj.id === m.project_id)?.name)
-        .filter(Boolean),
+        .filter((name): name is string => Boolean(name)),
     }));
   }
 

@@ -41,8 +41,8 @@ export async function getProjectActivity(
 
     const admin = createAdminClient();
     const [profileRes, projectRes, membershipRes] = await Promise.all([
-      admin.from('profiles').select('is_owner').eq('id', user.id).single(),
-      admin.from('projects').select('owner_id').eq('id', projectId).single(),
+      admin.from('profiles').select('is_owner, is_active').eq('id', user.id).single(),
+      admin.from('projects').select('owner_id, archived_at').eq('id', projectId).single(),
       admin
         .from('project_members')
         .select('id')
@@ -51,10 +51,16 @@ export async function getProjectActivity(
         .maybeSingle(),
     ]);
 
+    const callerProfile = profileRes.data;
     const project = projectRes.data;
+    const isOwner = callerProfile?.is_owner === true;
     const allowed =
+      !!callerProfile &&
+      callerProfile.is_active !== false &&
       !!project &&
-      (profileRes.data?.is_owner === true || project.owner_id === user.id || !!membershipRes.data);
+      (isOwner ||
+        project.owner_id === user.id ||
+        (project.archived_at === null && !!membershipRes.data));
     // Same answer for "missing" and "not yours": don't leak that the project exists
     if (!allowed) return { entries: [], hasMore: false, error: 'Project not found.' };
 

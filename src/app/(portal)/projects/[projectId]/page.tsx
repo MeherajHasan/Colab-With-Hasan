@@ -188,14 +188,18 @@ export default async function ProjectDetailPage({
     if (!isMember) notFound();
   }
 
-  // Extract members with profiles
+  // Extract members with profiles (redact co-member emails for non-owners)
   const rawMemberships = (membershipsRes.data || []) as unknown as Array<{
     user_id: string;
     profiles: Profile | Profile[] | null;
   }>;
+  const redactProfile = (p: Profile): Profile =>
+    profile.is_owner ? p : { ...p, email: p.id === user.id ? p.email : '' };
+
   const members: Profile[] = rawMemberships
     .map((m) => (Array.isArray(m.profiles) ? m.profiles[0] : m.profiles))
-    .filter((p): p is Profile => Boolean(p));
+    .filter((p): p is Profile => Boolean(p))
+    .map(redactProfile);
 
   // Include the owner in the members list for display if missing
   if (!members.find((m) => m.id === project.owner_id)) {
@@ -203,7 +207,7 @@ export default async function ProjectDetailPage({
       (p) => p.id === project.owner_id
     );
     if (ownerProfile) {
-      members.unshift(ownerProfile);
+      members.unshift(redactProfile(ownerProfile));
     }
   }
 

@@ -17,6 +17,7 @@ import {
   Calendar,
   CalendarPlus,
   Clock,
+  Layers,
 } from 'lucide-react';
 import {
   StatusBadge,
@@ -64,6 +65,7 @@ import {
   isSharedTask,
   isUserAssigned,
 } from '@/lib/task-assignees';
+import { normalizeProjectDomains } from '@/lib/domains';
 import type {
   Profile,
   Project,
@@ -939,6 +941,7 @@ export function ProjectDetailContent({
   const pendingTopLevel = totalTopLevel - completedTopLevel;
   const projectCompletionPct =
     totalTopLevel > 0 ? Math.round((completedTopLevel / totalTopLevel) * 100) : 0;
+  const projectDomains = normalizeProjectDomains(project.domains);
 
   return (
     <PageTransition className="mx-auto max-w-6xl px-4 sm:px-6 xl:px-10 py-8 sm:py-10">
@@ -978,16 +981,39 @@ export function ProjectDetailContent({
               {project.name}
             </h1>
 
-            <div className="flex flex-wrap items-center gap-x-5 gap-y-2 pt-3 border-t border-hairline text-sm">
-              <a
-                href={project.overleaf_link}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 font-display text-xs sm:text-sm font-medium text-signal hover:underline"
+            {projectDomains.length > 0 && (
+              <div
+                role="group"
+                aria-label="Research domains"
+                className="flex items-center gap-1.5 flex-wrap mb-3.5"
               >
-                <ExternalLink size={14} />
-                <span>Open Paper / LaTeX</span>
-              </a>
+                <span className="inline-flex items-center gap-1 font-display text-[11px] font-medium text-slate mr-0.5">
+                  <Layers size={12} className="text-signal shrink-0" aria-hidden="true" />
+                  <span className="sr-only">Research domains:</span>
+                </span>
+                {projectDomains.map((domain) => (
+                  <span
+                    key={domain}
+                    className="font-display text-[11px] font-medium px-2 py-0.5 rounded-[2px] border border-signal/25 bg-signal-dim/60 text-signal"
+                  >
+                    {domain}
+                  </span>
+                ))}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-2 pt-3 border-t border-hairline text-sm">
+              {/^https?:\/\//i.test(project.overleaf_link || '') && (
+                <a
+                  href={project.overleaf_link}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 font-display text-xs sm:text-sm font-medium text-signal hover:underline"
+                >
+                  <ExternalLink size={14} />
+                  <span>Open Paper / LaTeX</span>
+                </a>
+              )}
 
               {(() => {
                 const statusPrefixMap: Record<string, string> = {
@@ -1022,7 +1048,8 @@ export function ProjectDetailContent({
                   <span className="font-serif text-sm text-slate">
                     {statusPrefixMap[project.status] || 'Targeting'}:{' '}
                     <em className="text-ink not-italic font-medium">{venueDisplay}</em>
-                    {project.publication_link && (
+                    {project.publication_link &&
+                      /^https?:\/\//i.test(project.publication_link) && (
                       <>
                         {' — '}
                         <a
