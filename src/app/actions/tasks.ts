@@ -519,8 +519,21 @@ export async function createTaskBatch(data: {
 
   const { user, profile, admin } = await getCallerWithRole();
 
+  const { data: targetProject } = await admin
+    .from('projects')
+    .select('id, archived_at')
+    .eq('id', parsed.projectId)
+    .maybeSingle();
+
+  if (!targetProject) {
+    return { error: 'Project not found.' };
+  }
+  if (targetProject.archived_at != null) {
+    return { error: 'Archived projects are read-only.' };
+  }
+
   // Strict Owner-only multi-assign enforcement:
-  // Non-owners can ONLY create tasks assigned solely to themselves in projects they belong to.
+  // Non-owners can ONLY create tasks assigned solely to themselves in active projects they belong to.
   if (!profile.is_owner) {
     if (assigneeIds.length > 1) {
       return { error: 'Only the project owner can assign tasks to multiple collaborators.' };
@@ -529,14 +542,8 @@ export async function createTaskBatch(data: {
       return { error: 'You can only create tasks for yourself.' };
     }
 
-    const { data: membership } = await admin
-      .from('project_members')
-      .select('id')
-      .eq('project_id', parsed.projectId)
-      .eq('user_id', user.id)
-      .single();
-
-    if (!membership) {
+    const activeMember = await isActiveProjectMember(admin, parsed.projectId, user.id);
+    if (!activeMember) {
       return { error: 'You are not a member of this project.' };
     }
   } else {

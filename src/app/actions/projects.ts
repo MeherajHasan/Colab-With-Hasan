@@ -268,11 +268,13 @@ export async function editProject(
   data = input.data;
 
   try {
-    // Previous values (fetched alongside the permission check) to describe what changed
-    const [{ profile, admin }, previousRes] = await Promise.all([
-      requireOwner(),
-      createAdminClient().from('projects').select('*').eq('id', projectId).maybeSingle(),
-    ]);
+    const { profile, admin } = await requireOwner();
+    // Previous values to describe what changed
+    const previousRes = await admin
+      .from('projects')
+      .select('*')
+      .eq('id', projectId)
+      .maybeSingle();
     const previous = previousRes.data as Record<string, unknown> | null;
     if (!previous) return { error: 'Project not found.' };
     if (previous.archived_at != null) {

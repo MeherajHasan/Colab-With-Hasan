@@ -127,6 +127,21 @@ set search_path = ''
 as $$
 begin
   if old.status = 'completed' and new.status = 'pending' and old.is_sequential = true then
+    -- Clear individual sign-offs on downstream shared sequential tasks first
+    if to_regclass('public.task_assignees') is not null then
+      update public.task_assignees
+      set
+        completed_at = null,
+        completed_by = null
+      where task_id in (
+        select id from public.tasks
+        where project_id = new.project_id
+          and parent_task_id is not distinct from new.parent_task_id
+          and is_sequential = true
+          and order_index > new.order_index
+      );
+    end if;
+
     update public.tasks
     set
       status = 'pending',

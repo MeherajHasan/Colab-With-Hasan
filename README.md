@@ -14,6 +14,7 @@ Powered by **Supabase `pgvector` + Postgres Full-Text Search (Hybrid RAG)** and 
 - **One-Click *Catch Me Up* & Thread Summarizer:** Instant health briefing on any project or individual task thread combining deterministic analytics (overdue tasks, sequential head blockers, incomplete shared sign-offs, recent uploads/comments) with a concise Lumi summary.
 - **`@lumi` / `@bot` In-Comment Assistant:** Mention `@lumi` or `@bot` inside any task comment to ask about that task's discussion or attached PDFs/DOCX/notes; Lumi replies directly in the thread with its avatar and immutable `AI` badge.
 - **Smart Daily Bottleneck & Morning Digest:** Extends the daily Vercel cron job to detect overdue items, stalled sequential chains, and pending shared sign-offs across active projects and send one concise morning brief per Owner (with atomic once-per-day deduplication).
+- **Voice-to-Text Dictation (English & Bangla):** Built-in microphone dictation across Ask Lumi, Plan with Lumi, project/task descriptions, and comment/reply boxes powered by free-tier **Groq Whisper (`whisper-large-v3-turbo`)** + language-preserving sentence polishing, with live audio waveform, `Auto | EN | বাং` language toggle, and live browser preview.
 - **Per-Project AI Privacy Toggle:** Owners can switch **AI: Off** on any sensitive or unpublished manuscript to block AI endpoints and immediately purge that project's indexed RAG chunks.
 
 ### 🔬 Academic Research Project Management
@@ -97,6 +98,7 @@ Powered by **Supabase `pgvector` + Postgres Full-Text Search (Hybrid RAG)** and 
    9. [`supabase/migrations/2026-11-27-project-files-and-stars.sql`](./supabase/migrations/2026-11-27-project-files-and-stars.sql)
    10. [`supabase/migrations/2026-11-27-research-domains.sql`](./supabase/migrations/2026-11-27-research-domains.sql)
    11. [`supabase/migrations/2026-11-28-public-repo-rls-hardening.sql`](./supabase/migrations/2026-11-28-public-repo-rls-hardening.sql)
+   12. [`supabase/migrations/2026-11-28-voice-transcribe-quota.sql`](./supabase/migrations/2026-11-28-voice-transcribe-quota.sql) *(optional — adds dedicated `'transcribe'` quota tag)*
 
 4. **Start the Development Server:**
    ```bash
