@@ -1596,12 +1596,14 @@ export function ProjectDetailContent({
       {/* Task Detail Panel (slide-over) */}
       {selectedTask && (
         <TaskDetailPanel
+          key={selectedTask.id}
           task={selectedTask}
           subtasks={subtaskMap[selectedTask.id] || []}
           members={members}
           currentUser={currentUser}
           projectId={project.id}
           isArchived={Boolean(project.archived_at)}
+          aiEnabled={project.ai_enabled !== false}
           onClose={() => setSelectedTask(null)}
           onUpdateTask={handleUpdateTask}
           onToggleTask={handleToggleTask}

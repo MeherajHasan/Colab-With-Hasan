@@ -17,7 +17,18 @@ import {
   Unlink2,
   Sparkles,
 } from 'lucide-react';
-import { ConfirmDialog, CollaboratorBadge, FormattedText, RichTextarea, FloatingInput, BorderTrace } from '@/components/ui';
+import {
+  ConfirmDialog,
+  CollaboratorBadge,
+  FormattedText,
+  RichTextarea,
+  FloatingInput,
+  BorderTrace,
+  VoiceDictationBar,
+  VoiceMicButton,
+} from '@/components/ui';
+import { useVoiceDictation } from '@/hooks/useVoiceDictation';
+import { mergeDictatedText } from '@/lib/ai/transcribe-utils';
 import { LumiAvatar } from '@/components/ai/LumiAvatar';
 import { CatchUpModal } from '@/components/ai/CatchUpModal';
 import {
@@ -61,6 +72,7 @@ interface TaskDetailPanelProps {
   onToggleSequential?: (taskId: string, isSequential: boolean) => void;
   onAttachmentStarToggled?: (attachment: StarredTaskAttachment, starred: boolean) => void;
   isArchived?: boolean;
+  aiEnabled?: boolean;
 }
 
 export function TaskDetailPanel({
@@ -75,6 +87,7 @@ export function TaskDetailPanel({
   onToggleSequential,
   onAttachmentStarToggled,
   isArchived = false,
+  aiEnabled = true,
 }: TaskDetailPanelProps) {
   const [currentTitle, setCurrentTitle] = useState(task.title);
   const [currentDesc, setCurrentDesc] = useState(task.description || '');
@@ -102,6 +115,14 @@ export function TaskDetailPanel({
   const [showTaskSummary, setShowTaskSummary] = useState(false);
   const router = useRouter();
 
+  const commentInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const commentTextRef = useRef(commentText);
+  const commentCursorRef = useRef<{ start: number; end: number } | null>(null);
+
+  useEffect(() => {
+    commentTextRef.current = commentText;
+  }, [commentText]);
+
   useEffect(() => {
     setCurrentTitle(task.title);
     setCurrentDesc(task.description || '');
@@ -113,6 +134,40 @@ export function TaskDetailPanel({
   const assigneeRecords = getAssigneeRecords(task);
   const shared = isSharedTask(task);
   const summary = getCompletionSummary(task);
+  const canCommentNow = !isArchived && (isOwner || isUserAssigned(task, currentUser.id));
+
+  const captureCommentCursor = () => {
+    const el = commentInputRef.current;
+    if (el) {
+      commentCursorRef.current = {
+        start: el.selectionStart,
+        end: el.selectionEnd,
+      };
+    }
+  };
+
+  const commentVoice = useVoiceDictation({
+    projectId,
+    disabled: !aiEnabled || !canCommentNow || submittingComment,
+    onTranscript: (dictated) => {
+      const sel = commentCursorRef.current;
+      commentCursorRef.current = null;
+      const { nextValue, nextCursor } = mergeDictatedText(
+        commentTextRef.current,
+        dictated,
+        sel?.start,
+        sel?.end
+      );
+      setCommentText(nextValue);
+      requestAnimationFrame(() => {
+        const el = commentInputRef.current;
+        if (el) {
+          el.focus();
+          el.setSelectionRange(nextCursor, nextCursor);
+        }
+      });
+    },
+  });
   const isAssignee = isUserAssigned(task, currentUser.id);
   const isCreator = Boolean(task.created_by && task.created_by === currentUser.id);
   const canComment = isAssignee || isOwner;
@@ -438,6 +493,9 @@ export function TaskDetailPanel({
                     onChange={setEditDesc}
                     placeholder="Description (optional) — Use toolbar or markdown for formatting"
                     minRows={4}
+                    disabled={savingEdit}
+                    projectId={projectId}
+                    enableVoice={aiEnabled && !isArchived}
                   />
                   <div className="flex gap-2">
                     <button
@@ -846,6 +904,8 @@ export function TaskDetailPanel({
                         setReplyText={setReplyText}
                         submittingReply={submittingReply}
                         handleAddReply={handleAddReply}
+                        projectId={projectId}
+                        aiEnabled={aiEnabled && !isArchived}
                       />
                     ))}
                 </div>
@@ -853,13 +913,36 @@ export function TaskDetailPanel({
 
               {/* Comment input */}
               {canComment ? (
-                <div className="mt-3">
+                <div className="mt-3 space-y-2">
+                  {aiEnabled && !isArchived && (
+                    <VoiceDictationBar
+                      status={commentVoice.status}
+                      language={commentVoice.language}
+                      onLanguageChange={commentVoice.setLanguage}
+                      elapsedSeconds={commentVoice.elapsedSeconds}
+                      liveDraft={commentVoice.liveDraft}
+                      levels={commentVoice.levels}
+                      error={commentVoice.error}
+                      onFinish={commentVoice.finishRecording}
+                      onCancel={commentVoice.cancelRecording}
+                      onDismissError={commentVoice.clearError}
+                      onAfterCancel={() => commentInputRef.current?.focus()}
+                      compact
+                    />
+                  )}
                   <div className="flex items-end gap-2">
-                    <div className="outline-trace-box relative flex-1">
+                    <div className="outline-trace-box relative flex-1 min-w-0">
                       <textarea
+                        ref={commentInputRef}
                         rows={2}
                         value={commentText}
-                        onChange={(e) => setCommentText(e.target.value)}
+                        onChange={(e) => {
+                          setCommentText(e.target.value);
+                          captureCommentCursor();
+                        }}
+                        onSelect={captureCommentCursor}
+                        onKeyUp={captureCommentCursor}
+                        onMouseUp={captureCommentCursor}
                         placeholder="Write a comment…"
                         className="text-sm w-full focus:!border-hairline focus:!shadow-[0_0_18px_-4px_var(--glow-outer)] focus-visible:!outline-none"
                         onKeyDown={(e) => {
@@ -871,6 +954,17 @@ export function TaskDetailPanel({
                       />
                       <BorderTrace />
                     </div>
+                    {aiEnabled && !isArchived && (
+                      <VoiceMicButton
+                        size="sm"
+                        status={commentVoice.status}
+                        isStarting={commentVoice.isStarting}
+                        disabled={submittingComment}
+                        onStart={() => void commentVoice.startRecording()}
+                        onFinish={commentVoice.finishRecording}
+                        className="shrink-0"
+                      />
+                    )}
                     <button
                       type="button"
                       className="btn btn-primary btn-sm shrink-0"
@@ -1071,6 +1165,8 @@ interface CommentItemProps {
   setReplyText: (text: string) => void;
   submittingReply: boolean;
   handleAddReply: (parentId: string) => void;
+  projectId: string;
+  aiEnabled: boolean;
 }
 
 function CommentItem({
@@ -1093,6 +1189,8 @@ function CommentItem({
   setReplyText,
   submittingReply,
   handleAddReply,
+  projectId,
+  aiEnabled,
 }: CommentItemProps) {
   const isEditing = editingCommentId === comment.id;
   const isReplying = replyingToId === comment.id;
@@ -1235,54 +1333,21 @@ function CommentItem({
         </div>
       )}
 
-      {/* Inline Reply Box */}
+      {/* Inline Reply Box (mounted only while replying so voice resources clean up immediately on close) */}
       {isReplying && (
-        <div className="mt-2.5 ml-7 p-2.5 rounded bg-bg-secondary border border-border/80 space-y-2 animate-in fade-in-50 duration-150">
-          <div className="flex items-center gap-1.5 text-xs text-text-muted">
-            <CornerDownRight size={12} className="text-accent" />
-            <span>
-              Replying to{' '}
-              <span className="font-medium text-text-primary">
-                @{isAi ? 'Lumi' : comment.profile?.display_name || 'user'}
-              </span>
-            </span>
-          </div>
-          <textarea
-            rows={2}
-            value={replyText}
-            onChange={(e) => setReplyText(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                handleAddReply(comment.id);
-              }
-            }}
-            placeholder="Write a reply… (Enter to send, Shift+Enter for new line)"
-            className="w-full text-xs p-2 rounded bg-bg-primary border border-border text-text-primary placeholder:text-text-muted focus:outline-none focus:border-accent resize-none"
-            autoFocus
-          />
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              className="btn btn-ghost btn-xs"
-              onClick={() => {
-                setReplyingToId(null);
-                setReplyText('');
-              }}
-              disabled={submittingReply}
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              className="btn btn-primary btn-xs"
-              onClick={() => handleAddReply(comment.id)}
-              disabled={!replyText.trim() || submittingReply}
-            >
-              {submittingReply ? 'Replying…' : 'Reply'}
-            </button>
-          </div>
-        </div>
+        <ReplyComposer
+          replyTargetName={isAi ? 'Lumi' : comment.profile?.display_name || 'user'}
+          projectId={projectId}
+          aiEnabled={aiEnabled}
+          replyText={replyText}
+          setReplyText={setReplyText}
+          submittingReply={submittingReply}
+          onSubmit={() => handleAddReply(comment.id)}
+          onCancel={() => {
+            setReplyingToId(null);
+            setReplyText('');
+          }}
+        />
       )}
 
       {/* Nested Replies (cap visual indentation at depth >= 2 while preserving nesting) */}
@@ -1316,10 +1381,156 @@ function CommentItem({
               setReplyText={setReplyText}
               submittingReply={submittingReply}
               handleAddReply={handleAddReply}
+              projectId={projectId}
+              aiEnabled={aiEnabled}
             />
           ))}
         </div>
       )}
+    </div>
+  );
+}
+
+interface ReplyComposerProps {
+  replyTargetName: string;
+  projectId: string;
+  aiEnabled: boolean;
+  replyText: string;
+  setReplyText: (text: string) => void;
+  submittingReply: boolean;
+  onSubmit: () => void;
+  onCancel: () => void;
+}
+
+function ReplyComposer({
+  replyTargetName,
+  projectId,
+  aiEnabled,
+  replyText,
+  setReplyText,
+  submittingReply,
+  onSubmit,
+  onCancel,
+}: ReplyComposerProps) {
+  const replyInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const replyTextRef = useRef(replyText);
+  const replyCursorRef = useRef<{ start: number; end: number } | null>(null);
+
+  useEffect(() => {
+    replyTextRef.current = replyText;
+  }, [replyText]);
+
+  const captureReplyCursor = () => {
+    const el = replyInputRef.current;
+    if (el) {
+      replyCursorRef.current = {
+        start: el.selectionStart,
+        end: el.selectionEnd,
+      };
+    }
+  };
+
+  const replyVoice = useVoiceDictation({
+    projectId,
+    disabled: !aiEnabled || submittingReply,
+    onTranscript: (dictated) => {
+      const sel = replyCursorRef.current;
+      replyCursorRef.current = null;
+      const { nextValue, nextCursor } = mergeDictatedText(
+        replyTextRef.current,
+        dictated,
+        sel?.start,
+        sel?.end
+      );
+      setReplyText(nextValue);
+      requestAnimationFrame(() => {
+        const el = replyInputRef.current;
+        if (el) {
+          el.focus();
+          el.setSelectionRange(nextCursor, nextCursor);
+        }
+      });
+    },
+  });
+
+  return (
+    <div className="mt-2.5 ml-4 sm:ml-7 p-2.5 rounded bg-bg-secondary border border-border/80 space-y-2 animate-in fade-in-50 duration-150">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 text-xs text-text-muted min-w-0">
+          <CornerDownRight size={12} className="text-accent shrink-0" />
+          <span className="truncate">
+            Replying to{' '}
+            <span className="font-medium text-text-primary">
+              @{replyTargetName}
+            </span>
+          </span>
+        </div>
+        {aiEnabled && (
+          <VoiceMicButton
+            size="xs"
+            status={replyVoice.status}
+            isStarting={replyVoice.isStarting}
+            disabled={submittingReply}
+            onStart={() => void replyVoice.startRecording()}
+            onFinish={replyVoice.finishRecording}
+          />
+        )}
+      </div>
+      {aiEnabled && (
+        <VoiceDictationBar
+          status={replyVoice.status}
+          language={replyVoice.language}
+          onLanguageChange={replyVoice.setLanguage}
+          elapsedSeconds={replyVoice.elapsedSeconds}
+          liveDraft={replyVoice.liveDraft}
+          levels={replyVoice.levels}
+          error={replyVoice.error}
+          onFinish={replyVoice.finishRecording}
+          onCancel={replyVoice.cancelRecording}
+          onDismissError={replyVoice.clearError}
+          onAfterCancel={() => replyInputRef.current?.focus()}
+          compact
+        />
+      )}
+      <textarea
+        ref={replyInputRef}
+        rows={2}
+        value={replyText}
+        onChange={(e) => {
+          setReplyText(e.target.value);
+          captureReplyCursor();
+        }}
+        onSelect={captureReplyCursor}
+        onKeyUp={captureReplyCursor}
+        onMouseUp={captureReplyCursor}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && !e.shiftKey) {
+            e.preventDefault();
+            onSubmit();
+          }
+        }}
+        placeholder="Write a reply… (Enter to send, Shift+Enter for new line)"
+        className="w-full text-xs p-2 rounded bg-bg-primary border border-border text-text-primary placeholder:text-text-muted focus:outline-none focus:border-accent resize-none"
+        autoFocus
+      />
+      <div className="flex justify-end gap-2">
+        <button
+          type="button"
+          className="btn btn-ghost btn-xs"
+          onClick={onCancel}
+          disabled={submittingReply}
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          className="btn btn-primary btn-xs"
+          onClick={onSubmit}
+          disabled={!replyText.trim() || submittingReply}
+        >
+          {submittingReply ? 'Replying…' : 'Reply'}
+        </button>
+      </div>
     </div>
   );
 }

@@ -17,6 +17,9 @@ import {
 } from 'lucide-react';
 import { FormattedText } from './FormattedText';
 import { BorderTrace } from './FloatingField';
+import { VoiceDictationBar, VoiceMicButton } from './VoiceDictation';
+import { useVoiceDictation } from '@/hooks/useVoiceDictation';
+import { mergeDictatedText } from '@/lib/ai/transcribe-utils';
 
 interface RichTextareaProps {
   value: string;
@@ -25,6 +28,10 @@ interface RichTextareaProps {
   minRows?: number;
   className?: string;
   disabled?: boolean;
+  /** Optional project ID so per-project AI privacy toggle is respected for voice dictation. */
+  projectId?: string | null;
+  /** Toggle Voice-to-Text dictation button in toolbar (default true). */
+  enableVoice?: boolean;
 }
 
 export function RichTextarea({
@@ -34,11 +41,52 @@ export function RichTextarea({
   minRows = 3,
   className = '',
   disabled = false,
+  projectId = null,
+  enableVoice = true,
 }: RichTextareaProps) {
   const [isPreview, setIsPreview] = useState(false);
   const [showTableMenu, setShowTableMenu] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const tableMenuRef = useRef<HTMLDivElement>(null);
+  const valueRef = useRef(value);
+  const cursorSelectionRef = useRef<{ start: number; end: number } | null>(null);
+
+  useEffect(() => {
+    valueRef.current = value;
+  }, [value]);
+
+  const captureTextareaCursor = () => {
+    const el = textareaRef.current;
+    if (el) {
+      cursorSelectionRef.current = {
+        start: el.selectionStart,
+        end: el.selectionEnd,
+      };
+    }
+  };
+
+  const voice = useVoiceDictation({
+    projectId,
+    disabled: disabled || isPreview || !enableVoice,
+    onTranscript: (dictated) => {
+      const sel = cursorSelectionRef.current;
+      cursorSelectionRef.current = null;
+      const { nextValue, nextCursor } = mergeDictatedText(
+        valueRef.current,
+        dictated,
+        sel?.start,
+        sel?.end
+      );
+      onChange(nextValue);
+      requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (el) {
+          el.focus();
+          el.setSelectionRange(nextCursor, nextCursor);
+        }
+      });
+    },
+  });
 
   // Close table menu when clicking outside
   useEffect(() => {
@@ -466,7 +514,7 @@ export function RichTextarea({
     >
       <BorderTrace />
       {/* Menu / Toolbar */}
-      <div className="flex items-center justify-between border-b border-hairline bg-surface px-2 py-1.5 gap-1 select-none rounded-t-[2px]">
+      <div className="flex flex-wrap items-center justify-between border-b border-hairline bg-surface px-2 py-1.5 gap-1.5 select-none rounded-t-[2px]">
         <div className="flex items-center gap-0.5">
           <button
             type="button"
@@ -585,13 +633,30 @@ export function RichTextarea({
           </div>
         </div>
 
-        {/* Write / Preview Tab */}
-        <div className="flex items-center gap-1">
+        {/* Voice Dictation + Write / Preview Tab */}
+        <div className="flex items-center gap-1.5 shrink-0 ml-auto">
+          {enableVoice && (
+            <VoiceMicButton
+              size="xs"
+              status={voice.status}
+              isStarting={voice.isStarting}
+              disabled={disabled || isPreview}
+              onStart={() => void voice.startRecording()}
+              onFinish={voice.finishRecording}
+            />
+          )}
           <button
             type="button"
+            disabled={voice.isRecording || voice.isTranscribing}
             onClick={() => setIsPreview(!isPreview)}
-            title={isPreview ? 'Back to Editor' : 'Preview formatted result'}
-            className={`flex items-center gap-1.5 font-display text-xs px-2 py-1 rounded-[2px] transition-colors ${
+            title={
+              voice.isRecording || voice.isTranscribing
+                ? 'Finish or discard voice dictation before previewing'
+                : isPreview
+                  ? 'Back to Editor'
+                  : 'Preview formatted result'
+            }
+            className={`flex items-center gap-1.5 font-display text-xs px-2 py-1 rounded-[2px] transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
               isPreview
                 ? 'bg-signal-dim text-signal font-medium'
                 : 'text-slate hover:text-ink hover:bg-glow-surface'
@@ -612,6 +677,26 @@ export function RichTextarea({
         </div>
       </div>
 
+      {/* Live voice dictation bar (waveform, timer, draft preview, Discard/Done) */}
+      {enableVoice && (voice.status !== 'idle' || voice.error) && (
+        <div className="px-2.5 pt-2.5 bg-paper">
+          <VoiceDictationBar
+            status={voice.status}
+            language={voice.language}
+            onLanguageChange={voice.setLanguage}
+            elapsedSeconds={voice.elapsedSeconds}
+            liveDraft={voice.liveDraft}
+            levels={voice.levels}
+            error={voice.error}
+            onFinish={voice.finishRecording}
+            onCancel={voice.cancelRecording}
+            onDismissError={voice.clearError}
+            onAfterCancel={() => textareaRef.current?.focus()}
+            compact
+          />
+        </div>
+      )}
+
       {/* Editor Content */}
       {isPreview ? (
         <div
@@ -628,7 +713,13 @@ export function RichTextarea({
         <textarea
           ref={textareaRef}
           value={value}
-          onChange={(e) => onChange(e.target.value)}
+          onChange={(e) => {
+            onChange(e.target.value);
+            captureTextareaCursor();
+          }}
+          onSelect={captureTextareaCursor}
+          onKeyUp={captureTextareaCursor}
+          onMouseUp={captureTextareaCursor}
           onKeyDown={handleKeyDown}
           placeholder={placeholder}
           disabled={disabled}

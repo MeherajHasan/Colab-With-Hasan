@@ -61,9 +61,12 @@ export type EmbeddingTaskType = 'RETRIEVAL_DOCUMENT' | 'RETRIEVAL_QUERY';
  * API routes only forward `err.message` to browsers when `err instanceof AiUserFacingError`.
  */
 export class AiUserFacingError extends Error {
-  constructor(message: string) {
+  readonly statusCode?: number;
+
+  constructor(message: string, statusCode?: number) {
     super(message);
     this.name = 'AiUserFacingError';
+    this.statusCode = statusCode;
   }
 }
 

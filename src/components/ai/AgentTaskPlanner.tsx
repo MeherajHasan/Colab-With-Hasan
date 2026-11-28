@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Sparkles,
   Loader2,
@@ -21,7 +21,9 @@ import {
   ShieldOff,
 } from 'lucide-react';
 import { LumiAvatar } from '@/components/ai/LumiAvatar';
-import { CollaboratorBadge } from '@/components/ui';
+import { CollaboratorBadge, VoiceDictationBar, VoiceMicButton } from '@/components/ui';
+import { useVoiceDictation } from '@/hooks/useVoiceDictation';
+import { mergeDictatedText } from '@/lib/ai/transcribe-utils';
 import { createTaskBatch } from '@/app/actions/tasks';
 import { todayInDhaka, dateInputClass } from '@/components/tasks/DueDateBadge';
 import type { AiPlanResponse, AiPlannedTask, AiProviderName, Profile } from '@/lib/types';
@@ -102,6 +104,47 @@ export function AgentTaskPlanner({
   const [plan, setPlan] = useState<AiPlanResponse | null>(null);
   const [editableTasks, setEditableTasks] = useState<EditablePlannedTask[]>([]);
   const [showToolTrace, setShowToolTrace] = useState(false);
+
+  const goalRef = useRef<HTMLTextAreaElement | null>(null);
+  const goalValueRef = useRef(goal);
+  const goalCursorRef = useRef<{ start: number; end: number } | null>(null);
+
+  useEffect(() => {
+    goalValueRef.current = goal;
+  }, [goal]);
+
+  const captureGoalCursor = () => {
+    const el = goalRef.current;
+    if (el) {
+      goalCursorRef.current = {
+        start: el.selectionStart,
+        end: el.selectionEnd,
+      };
+    }
+  };
+
+  const voice = useVoiceDictation({
+    projectId,
+    disabled: !aiEnabled || generating || Boolean(plan),
+    onTranscript: (dictated) => {
+      const sel = goalCursorRef.current;
+      goalCursorRef.current = null;
+      const { nextValue, nextCursor } = mergeDictatedText(
+        goalValueRef.current,
+        dictated,
+        sel?.start,
+        sel?.end
+      );
+      setGoal(nextValue);
+      requestAnimationFrame(() => {
+        const el = goalRef.current;
+        if (el) {
+          el.focus();
+          el.setSelectionRange(nextCursor, nextCursor);
+        }
+      });
+    },
+  });
 
   const activeMembers = members.filter((m) => m.is_active);
   const validMemberIds = new Set(activeMembers.map((m) => m.id));
@@ -396,17 +439,47 @@ export function AgentTaskPlanner({
 
           {/* Goal textarea */}
           <div className="space-y-2">
-            <label
-              htmlFor="lumi-plan-goal"
-              className="block font-display text-xs font-medium text-slate"
-            >
-              Research goal or workflow milestone *
-            </label>
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="lumi-plan-goal"
+                className="block font-display text-xs font-medium text-slate"
+              >
+                Research goal or workflow milestone *
+              </label>
+              <VoiceMicButton
+                size="xs"
+                status={voice.status}
+                isStarting={voice.isStarting}
+                disabled={!aiEnabled || generating}
+                onStart={() => void voice.startRecording()}
+                onFinish={voice.finishRecording}
+              />
+            </div>
+            <VoiceDictationBar
+              status={voice.status}
+              language={voice.language}
+              onLanguageChange={voice.setLanguage}
+              elapsedSeconds={voice.elapsedSeconds}
+              liveDraft={voice.liveDraft}
+              levels={voice.levels}
+              error={voice.error}
+              onFinish={voice.finishRecording}
+              onCancel={voice.cancelRecording}
+              onDismissError={voice.clearError}
+              onAfterCancel={() => goalRef.current?.focus()}
+            />
             <textarea
+              ref={goalRef}
               id="lumi-plan-goal"
               rows={4}
               value={goal}
-              onChange={(e) => setGoal(e.target.value)}
+              onChange={(e) => {
+                setGoal(e.target.value);
+                captureGoalCursor();
+              }}
+              onSelect={captureGoalCursor}
+              onKeyUp={captureGoalCursor}
+              onMouseUp={captureGoalCursor}
               placeholder="e.g., Plan our ICML rebuttal experiments, assign ablation runs across the team, and schedule a sequential review before the deadline…"
               className="w-full text-sm"
             />

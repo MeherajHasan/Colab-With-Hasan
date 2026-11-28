@@ -224,6 +224,9 @@ export function EditProjectModal({ project, onClose }: EditProjectModalProps) {
                       onChange={field.onChange}
                       placeholder="Project description — Use toolbar or markdown to format, add lists, tables, etc."
                       minRows={3}
+                      disabled={isSubmitting}
+                      projectId={project.id}
+                      enableVoice={project.ai_enabled !== false}
                     />
                   )}
                 />

@@ -361,6 +361,9 @@ export function DynamicTaskBuilder({
                   <TaskBuilderRow
                     key={field.id}
                     index={index}
+                    projectId={projectId}
+                    aiEnabled={aiEnabled}
+                    disabled={isSubmitting}
                     register={register}
                     control={control}
                     errors={errors}
@@ -439,6 +442,9 @@ export function DynamicTaskBuilder({
 
 function TaskBuilderRow({
   index,
+  projectId,
+  aiEnabled,
+  disabled,
   register,
   control,
   errors,
@@ -448,6 +454,9 @@ function TaskBuilderRow({
   onToggleExpand,
 }: {
   index: number;
+  projectId: string;
+  aiEnabled: boolean;
+  disabled: boolean;
   register: UseFormRegister<BatchValues>;
   control: Control<BatchValues>;
   errors: FieldErrors<BatchValues>;
@@ -493,6 +502,9 @@ function TaskBuilderRow({
                 onChange={field.onChange}
                 placeholder="Description (optional)"
                 minRows={2}
+                disabled={disabled}
+                projectId={projectId}
+                enableVoice={aiEnabled}
               />
             )}
           />

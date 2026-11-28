@@ -216,6 +216,7 @@ export function CreateProjectModal({
                       onChange={field.onChange}
                       placeholder="Brief description of the project (optional) — Use toolbar or markdown to format, add lists, tables, etc."
                       minRows={3}
+                      disabled={isSubmitting}
                     />
                   )}
                 />

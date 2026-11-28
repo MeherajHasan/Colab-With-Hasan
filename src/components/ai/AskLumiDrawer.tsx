@@ -21,7 +21,9 @@ import {
 } from 'lucide-react';
 import { LumiAvatar } from '@/components/ai/LumiAvatar';
 import { LumiMascot } from '@/components/ai/LumiMascot';
-import { FormattedText } from '@/components/ui';
+import { FormattedText, VoiceDictationBar, VoiceMicButton } from '@/components/ui';
+import { useVoiceDictation } from '@/hooks/useVoiceDictation';
+import { mergeDictatedText } from '@/lib/ai/transcribe-utils';
 import {
   toggleProjectAiEnabled,
   getProjectAiStatus,
@@ -178,9 +180,58 @@ export function AskLumiDrawer({
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const inputValueRef = useRef(input);
+  const inputCursorRef = useRef<{ start: number; end: number } | null>(null);
+
+  useEffect(() => {
+    inputValueRef.current = input;
+  }, [input]);
 
   const effectiveAiEnabled = isWorkspace ? true : aiEnabled;
   const isWorkspacePortalOnly = isWorkspace && workspaceProjectCount === 0;
+
+  const voice = useVoiceDictation({
+    projectId: isWorkspace ? null : projectId ?? null,
+    disabled: !open || !effectiveAiEnabled || sending,
+    onQuotaUpdate: setRemainingQuota,
+    onTranscript: (dictated) => {
+      const sel = inputCursorRef.current;
+      inputCursorRef.current = null;
+      const { nextValue, nextCursor } = mergeDictatedText(
+        inputValueRef.current,
+        dictated,
+        sel?.start,
+        sel?.end
+      );
+      setInput(nextValue);
+      requestAnimationFrame(() => {
+        const el = inputRef.current;
+        if (el) {
+          el.focus();
+          el.setSelectionRange(nextCursor, nextCursor);
+        }
+      });
+    },
+  });
+
+  const captureInputCursor = () => {
+    const el = inputRef.current;
+    if (el) {
+      inputCursorRef.current = {
+        start: el.selectionStart,
+        end: el.selectionEnd,
+      };
+    }
+  };
+
+  // Clear stale voice errors when drawer closes
+  useEffect(() => {
+    if (!open) {
+      voice.clearError();
+      inputCursorRef.current = null;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
 
   // Load AI status when drawer opens (async only — no synchronous setState in effect)
   useEffect(() => {
@@ -866,14 +917,34 @@ export function AskLumiDrawer({
               )}
 
               {/* Bottom Input Bar */}
-              <div className="p-4 border-t border-hairline bg-paper/70">
+              <div className="p-4 border-t border-hairline bg-paper/70 space-y-2">
+                <VoiceDictationBar
+                  status={voice.status}
+                  language={voice.language}
+                  onLanguageChange={voice.setLanguage}
+                  elapsedSeconds={voice.elapsedSeconds}
+                  liveDraft={voice.liveDraft}
+                  levels={voice.levels}
+                  error={voice.error}
+                  onFinish={voice.finishRecording}
+                  onCancel={voice.cancelRecording}
+                  onDismissError={voice.clearError}
+                  onAfterCancel={() => inputRef.current?.focus()}
+                  compact
+                />
                 <div className="flex items-end gap-2">
                   <textarea
                     ref={inputRef}
                     rows={2}
                     value={input}
                     disabled={!effectiveAiEnabled || sending}
-                    onChange={(e) => setInput(e.target.value)}
+                    onChange={(e) => {
+                      setInput(e.target.value);
+                      captureInputCursor();
+                    }}
+                    onSelect={captureInputCursor}
+                    onKeyUp={captureInputCursor}
+                    onMouseUp={captureInputCursor}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' && !e.shiftKey) {
                         e.preventDefault();
@@ -891,7 +962,16 @@ export function AskLumiDrawer({
                           ? 'Enable Lumi AI above to ask questions…'
                           : 'Lumi AI is paused by the Principal for this project…'
                     }
-                    className="flex-1 text-sm resize-none disabled:opacity-55"
+                    className="flex-1 min-w-0 text-sm resize-none disabled:opacity-55"
+                  />
+                  <VoiceMicButton
+                    size="md"
+                    status={voice.status}
+                    isStarting={voice.isStarting}
+                    disabled={!effectiveAiEnabled || sending}
+                    onStart={() => void voice.startRecording()}
+                    onFinish={voice.finishRecording}
+                    className="shrink-0"
                   />
                   <button
                     type="button"
@@ -903,7 +983,7 @@ export function AskLumiDrawer({
                     {sending ? <Loader2 size={15} className="animate-spin" /> : <Send size={15} />}
                   </button>
                 </div>
-                <p className="mt-1.5 font-display text-[11px] text-slate flex items-center justify-between gap-2">
+                <p className="font-display text-[11px] text-slate flex items-center justify-between gap-2">
                   <span>
                     {isWorkspacePortalOnly
                       ? 'Grounded in the ColabWithHasan portal help guide'

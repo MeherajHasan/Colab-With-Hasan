@@ -19,7 +19,7 @@ function getExpectedHost(request: Request): string | null {
   }
 }
 
-function checkSameOriginCsrf(request: Request): NextResponse | null {
+export function checkSameOriginCsrf(request: Request): NextResponse | null {
   const origin = request.headers.get('origin')?.trim();
   const expectedHost = getExpectedHost(request);
 
@@ -156,6 +156,121 @@ export async function parseAiJsonBody(
     return {
       response: NextResponse.json(
         { error: 'Invalid JSON request body.' },
+        { status: 400 }
+      ),
+    };
+  }
+}
+
+export type ParsedMultipartResult =
+  | { formData: FormData; response?: undefined }
+  | { formData?: undefined; response: NextResponse };
+
+/**
+ * Enforces `multipart/form-data` content-type and a strict streaming byte
+ * ceiling (`maxBytes`) before parsing FormData so chunked / spoofed requests
+ * cannot exhaust serverless memory.
+ */
+export async function parseAiMultipartFormData(
+  request: Request,
+  maxBytes: number
+): Promise<ParsedMultipartResult> {
+  const rawContentType = request.headers.get('content-type')?.trim() ?? '';
+  if (!rawContentType.toLowerCase().startsWith('multipart/form-data')) {
+    return {
+      response: NextResponse.json(
+        { error: 'Unsupported Media Type: expected multipart/form-data.' },
+        { status: 415 }
+      ),
+    };
+  }
+
+  const contentLengthHeader = request.headers.get('content-length')?.trim();
+  if (contentLengthHeader) {
+    if (!/^\d+$/.test(contentLengthHeader)) {
+      return {
+        response: NextResponse.json(
+          { error: 'Invalid Content-Length header.' },
+          { status: 400 }
+        ),
+      };
+    }
+    const declaredBytes = Number.parseInt(contentLengthHeader, 10);
+    if (declaredBytes > maxBytes) {
+      return {
+        response: NextResponse.json(
+          { error: 'Audio recording is too large (max 4 MB). Try a shorter dictation.' },
+          { status: 413 }
+        ),
+      };
+    }
+  }
+
+  if (!request.body) {
+    return {
+      response: NextResponse.json(
+        { error: 'Invalid audio upload payload.' },
+        { status: 400 }
+      ),
+    };
+  }
+
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return {
+          response: NextResponse.json(
+            { error: 'Audio recording is too large (max 4 MB). Try a shorter dictation.' },
+            { status: 413 }
+          ),
+        };
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return {
+      response: NextResponse.json(
+        { error: 'Could not read audio upload payload.' },
+        { status: 400 }
+      ),
+    };
+  }
+
+  if (totalBytes === 0) {
+    return {
+      response: NextResponse.json(
+        { error: 'Invalid audio upload payload.' },
+        { status: 400 }
+      ),
+    };
+  }
+
+  const combined = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+
+  try {
+    const formData = await new Response(combined, {
+      headers: { 'content-type': rawContentType },
+    }).formData();
+    return { formData };
+  } catch {
+    return {
+      response: NextResponse.json(
+        { error: 'Invalid audio upload payload.' },
         { status: 400 }
       ),
     };

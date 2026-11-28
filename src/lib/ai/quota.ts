@@ -13,7 +13,8 @@ export type AiFeatureName =
   | 'catchup'
   | 'comment_bot'
   | 'digest'
-  | 'reindex';
+  | 'reindex'
+  | 'transcribe';
 
 type Admin = ReturnType<typeof createAdminClient>;
 
@@ -505,8 +506,53 @@ export async function checkProjectReindexCooldown(
   return { allowed: true };
 }
 
+export type ActiveAiUserResult =
+  | { ok: true; admin: Admin; userId: string; profile: ProjectAiProfile }
+  | { ok: false; status: number; error: string };
+
 /**
- * Logs one AI usage event into `ai_usage_log`. Swallows missing-table errors gracefully.
+ * Authenticates the caller and verifies their profile is active (used for
+ * workspace-level AI endpoints such as voice transcription outside a project).
+ */
+export async function assertActiveAiUser(): Promise<ActiveAiUserResult> {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  if (!user) {
+    return { ok: false, status: 401, error: 'You must be signed in to use Lumi AI.' };
+  }
+
+  const admin = createAdminClient();
+  const { data: profileRow, error: profileError } = await admin
+    .from('profiles')
+    .select('id, display_name, email, is_owner, is_active')
+    .eq('id', user.id)
+    .single();
+
+  if (profileError || !profileRow || profileRow.is_active === false) {
+    return { ok: false, status: 401, error: 'Your account is not active.' };
+  }
+
+  return {
+    ok: true,
+    admin,
+    userId: user.id,
+    profile: {
+      id: profileRow.id as string,
+      display_name: (profileRow.display_name as string) || 'Collaborator',
+      email: (profileRow.email as string) || '',
+      is_owner: Boolean(profileRow.is_owner),
+      is_active: Boolean(profileRow.is_active),
+    },
+  };
+}
+
+/**
+ * Logs one AI usage event into `ai_usage_log`. Swallows missing-table errors gracefully,
+ * and falls back cleanly to `'ask'` if an older DB check constraint does not yet include
+ * a newer feature name (such as `'transcribe'`).
  */
 export async function recordAiUsage(
   admin: Admin,
@@ -522,8 +568,22 @@ export async function recordAiUsage(
     provider,
   });
 
-  if (error && !isMissingAiTable(error)) {
-    console.error('recordAiUsage error:', error);
+  if (error) {
+    if (error.code === '23514' && feature === 'transcribe') {
+      const { error: fallbackErr } = await admin.from('ai_usage_log').insert({
+        user_id: userId,
+        project_id: projectId,
+        feature: 'ask',
+        provider,
+      });
+      if (fallbackErr && !isMissingAiTable(fallbackErr)) {
+        console.error('recordAiUsage fallback error:', fallbackErr);
+      }
+      return;
+    }
+    if (!isMissingAiTable(error)) {
+      console.error('recordAiUsage error:', error);
+    }
   }
 }
 
