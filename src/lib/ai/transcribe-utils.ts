@@ -250,12 +250,24 @@ export function isLikelyWhisperHallucination(
         withNoSpeech.reduce((sum, s) => sum + s.no_speech_prob, 0) /
         withNoSpeech.length;
 
+      const withLogprob = segments.filter(
+        (s): s is WhisperSegmentMeta & { avg_logprob: number } =>
+          typeof s.avg_logprob === 'number'
+      );
+      const avgLogprob =
+        withLogprob.length > 0
+          ? withLogprob.reduce((sum, s) => sum + s.avg_logprob, 0) / withLogprob.length
+          : 0;
+
       const normalizedPhrase = cleaned
         .toLowerCase()
         .replace(/[.!?।…]+$/g, '')
         .trim();
 
-      if (avgNoSpeech >= 0.65 && KNOWN_SILENCE_HALLUCINATIONS.has(normalizedPhrase)) {
+      if (
+        KNOWN_SILENCE_HALLUCINATIONS.has(normalizedPhrase) &&
+        (avgNoSpeech >= 0.45 || (avgNoSpeech >= 0.3 && avgLogprob <= -0.65))
+      ) {
         return true;
       }
     }

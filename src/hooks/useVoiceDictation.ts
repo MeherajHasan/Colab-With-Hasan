@@ -77,11 +77,40 @@ const PREFERRED_RECORDING_MIMES = [
   'audio/ogg;codecs=opus',
 ];
 
-function pickRecordingMimeType(): string {
+const SAFARI_RECORDING_MIMES = [
+  'audio/mp4;codecs=mp4a.40.2',
+  'audio/mp4',
+  'audio/webm;codecs=opus',
+  'audio/webm',
+];
+
+/**
+ * Detects macOS Safari and all iOS/iPadOS WebKit browsers.
+ * On WebKit/Safari, running `webkitSpeechRecognition` concurrently with
+ * `getUserMedia` + `MediaRecorder` takes exclusive hardware audio-session
+ * ownership and silently mutes the `MediaRecorder` track (causing Whisper
+ * to receive pure silence and hallucinate "Thank you").
+ */
+function isWebKitSafariBrowser(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent;
+  const isIOS =
+    /iPad|iPhone|iPod/i.test(ua) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (isIOS) return true;
+  return (
+    /AppleWebKit/i.test(ua) &&
+    /Safari/i.test(ua) &&
+    !/Chrome|Chromium|CriOS|Edg|EdgiOS|OPR|Firefox|FxiOS|Android/i.test(ua)
+  );
+}
+
+function pickRecordingMimeType(preferSafariMp4: boolean): string {
   if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
     return '';
   }
-  for (const candidate of PREFERRED_RECORDING_MIMES) {
+  const candidates = preferSafariMp4 ? SAFARI_RECORDING_MIMES : PREFERRED_RECORDING_MIMES;
+  for (const candidate of candidates) {
     try {
       if (MediaRecorder.isTypeSupported(candidate)) {
         return candidate;
@@ -155,10 +184,12 @@ export function useVoiceDictation({
   const abortControllerRef = useRef<AbortController | null>(null);
   const timerIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  // Web Audio waveform refs
+  // Web Audio waveform & input-level refs
   const audioContextRef = useRef<AudioContext | null>(null);
   const rafIdRef = useRef<number | null>(null);
   const lastWaveTickRef = useRef<number>(0);
+  const peakRmsRef = useRef<number>(0);
+  const runningSampleFramesRef = useRef<number>(0);
 
   // Web Speech live interim preview refs
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
@@ -346,58 +377,83 @@ export function useVoiceDictation({
     [stopSpeechPreview]
   );
 
-  const startWaveform = useCallback((stream: MediaStream, mySession: number) => {
-    if (typeof window === 'undefined') return;
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
+  const startWaveform = useCallback(
+    (stream: MediaStream, mySession: number, existingCtx?: AudioContext | null) => {
+      if (typeof window === 'undefined') return;
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx && !existingCtx) return;
 
-    try {
-      const ctx = new AudioCtx();
-      // Safari constructs AudioContext suspended after async getUserMedia; resume explicitly
-      if (ctx.state === 'suspended') {
-        void ctx.resume().catch(() => {});
-      }
-      const source = ctx.createMediaStreamSource(stream);
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 64;
-      analyser.smoothingTimeConstant = 0.72;
-      source.connect(analyser);
-      audioContextRef.current = ctx;
-
-      const data = new Uint8Array(analyser.frequencyBinCount);
-
-      const tick = (now: number) => {
-        if (
-          !mountedRef.current ||
-          !audioContextRef.current ||
-          statusRef.current !== 'recording' ||
-          sessionIdRef.current !== mySession
-        ) {
-          return;
+      try {
+        const ctx = existingCtx || new AudioCtx!();
+        if (ctx.state === 'suspended') {
+          void ctx.resume().catch(() => {});
         }
-        if (now - lastWaveTickRef.current >= 55) {
-          lastWaveTickRef.current = now;
-          analyser.getByteFrequencyData(data);
-          const nextBars: number[] = [];
-          const usableBins = Math.max(WAVEFORM_BAR_COUNT, Math.min(data.length, 24));
-          const step = usableBins / WAVEFORM_BAR_COUNT;
-          for (let i = 0; i < WAVEFORM_BAR_COUNT; i++) {
-            const binIndex = Math.min(data.length - 1, Math.floor(i * step));
-            const normalized = (data[binIndex] ?? 0) / 255;
-            nextBars.push(Math.max(0.16, Math.min(1, 0.16 + normalized * 0.95)));
+        const source = ctx.createMediaStreamSource(stream);
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 256;
+        analyser.smoothingTimeConstant = 0.72;
+        source.connect(analyser);
+        audioContextRef.current = ctx;
+
+        const freqData = new Uint8Array(analyser.frequencyBinCount);
+        const timeData = new Uint8Array(analyser.fftSize);
+        peakRmsRef.current = 0;
+        runningSampleFramesRef.current = 0;
+
+        const tick = (now: number) => {
+          if (
+            !mountedRef.current ||
+            !audioContextRef.current ||
+            statusRef.current !== 'recording' ||
+            sessionIdRef.current !== mySession
+          ) {
+            return;
           }
-          setLevels(nextBars);
-        }
-        rafIdRef.current = requestAnimationFrame(tick);
-      };
+          if (now - lastWaveTickRef.current >= 55) {
+            lastWaveTickRef.current = now;
+            analyser.getByteFrequencyData(freqData);
+            analyser.getByteTimeDomainData(timeData);
 
-      rafIdRef.current = requestAnimationFrame(tick);
-    } catch {
-      // Fallback gracefully if Web Audio is unavailable
-    }
-  }, []);
+            // Compute true time-domain RMS amplitude to detect dead/muted mic inputs
+            let sumSq = 0;
+            for (let i = 0; i < timeData.length; i++) {
+              const centered = (timeData[i] - 128) / 128;
+              sumSq += centered * centered;
+            }
+            const rms = Math.sqrt(sumSq / timeData.length);
+            if (ctx.state === 'running') {
+              runningSampleFramesRef.current += 1;
+              if (rms > peakRmsRef.current) {
+                peakRmsRef.current = rms;
+              }
+            }
+
+            const nextBars: number[] = [];
+            const usableBins = Math.max(WAVEFORM_BAR_COUNT, Math.min(freqData.length, 24));
+            const step = usableBins / WAVEFORM_BAR_COUNT;
+            for (let i = 0; i < WAVEFORM_BAR_COUNT; i++) {
+              const binIndex = Math.min(freqData.length - 1, Math.floor(i * step));
+              const normalized = (freqData[binIndex] ?? 0) / 255;
+              const boost = Math.max(normalized, Math.min(1, rms * 3.2));
+              nextBars.push(Math.max(0.16, Math.min(1, 0.16 + boost * 0.92)));
+            }
+            setLevels(nextBars);
+          }
+          rafIdRef.current = requestAnimationFrame(tick);
+        };
+
+        rafIdRef.current = requestAnimationFrame(tick);
+      } catch {
+        if (existingCtx && audioContextRef.current !== existingCtx) {
+          void existingCtx.close().catch(() => {});
+        }
+        // Fallback gracefully if Web Audio is unavailable
+      }
+    },
+    []
+  );
 
   const uploadAndTranscribe = useCallback(
     async (rawBlob: Blob, mySession: number) => {
@@ -416,6 +472,18 @@ export function useVoiceDictation({
         setLiveDraft('');
         setElapsedSeconds(0);
         setError('Recording exceeded the 4 MB limit. Try a shorter dictation.');
+        return;
+      }
+
+      // If Web Audio was actively running and captured pure digital silence for the entire
+      // recording, alert the user immediately instead of sending silence to Whisper.
+      if (runningSampleFramesRef.current >= 10 && peakRmsRef.current < 0.0015) {
+        updateStatus('idle');
+        setLiveDraft('');
+        setElapsedSeconds(0);
+        setError(
+          'No microphone sound was captured. Check that your mic is unmuted and selected in system settings, then try again.'
+        );
         return;
       }
 
@@ -619,6 +687,20 @@ export function useVoiceDictation({
       new CustomEvent(VOICE_START_EVENT, { detail: { instanceId } })
     );
 
+    // Pre-create AudioContext synchronously during the user click gesture so
+    // Safari unlocks it immediately instead of suspending it after async getUserMedia.
+    let prewarmedAudioCtx: AudioContext | null = null;
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (AudioCtx) {
+        prewarmedAudioCtx = new AudioCtx();
+      }
+    } catch {
+      prewarmedAudioCtx = null;
+    }
+
     let stream: MediaStream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({
@@ -629,6 +711,9 @@ export function useVoiceDictation({
         },
       });
     } catch (err) {
+      if (prewarmedAudioCtx) {
+        void prewarmedAudioCtx.close().catch(() => {});
+      }
       startingRef.current = false;
       if (mountedRef.current) setIsStarting(false);
       if (!mountedRef.current || sessionIdRef.current !== mySession) return;
@@ -657,6 +742,9 @@ export function useVoiceDictation({
       disabledRef.current ||
       sessionIdRef.current !== mySession
     ) {
+      if (prewarmedAudioCtx) {
+        void prewarmedAudioCtx.close().catch(() => {});
+      }
       stream.getTracks().forEach((track) => {
         try {
           track.stop();
@@ -672,27 +760,41 @@ export function useVoiceDictation({
     recordedBytesRef.current = 0;
     finalDraftRef.current = '';
     speechRestartCountRef.current = 0;
+    peakRmsRef.current = 0;
+    runningSampleFramesRef.current = 0;
     setLiveDraft('');
     setElapsedSeconds(0);
     stopIntentRef.current = 'cancel';
 
-    const preferredMime = pickRecordingMimeType();
-    preferredMimeRef.current = preferredMime || 'audio/webm';
+    const isSafari = isWebKitSafariBrowser();
+    const preferredMime = pickRecordingMimeType(isSafari);
+    preferredMimeRef.current = preferredMime || (isSafari ? 'audio/mp4' : 'audio/webm');
 
     let recorder: MediaRecorder;
     try {
-      recorder = preferredMime
-        ? new MediaRecorder(stream, {
-            mimeType: preferredMime,
-            audioBitsPerSecond: 32_000,
-          })
-        : new MediaRecorder(stream, { audioBitsPerSecond: 32_000 });
+      // On Safari/WebKit, let CoreAudio/AVFoundation pick its native AAC bitrate
+      // (forcing 32 kbps on MP4/AAC can produce corrupted or silent frames).
+      if (isSafari) {
+        recorder = preferredMime
+          ? new MediaRecorder(stream, { mimeType: preferredMime })
+          : new MediaRecorder(stream);
+      } else {
+        recorder = preferredMime
+          ? new MediaRecorder(stream, {
+              mimeType: preferredMime,
+              audioBitsPerSecond: 48_000,
+            })
+          : new MediaRecorder(stream, { audioBitsPerSecond: 48_000 });
+      }
     } catch {
       try {
         recorder = preferredMime
           ? new MediaRecorder(stream, { mimeType: preferredMime })
           : new MediaRecorder(stream);
       } catch {
+        if (prewarmedAudioCtx) {
+          void prewarmedAudioCtx.close().catch(() => {});
+        }
         releaseMediaTracks();
         setError('Could not start audio recorder in this browser.');
         return;
@@ -765,12 +867,15 @@ export function useVoiceDictation({
     try {
       // Safari MP4 containers are cleaner without short timeslice fragmentation;
       // WebM/OGG stream smoothly at 1000ms intervals so byte-cap enforcement stays accurate.
-      if (isMp4Container) {
+      if (isSafari || isMp4Container) {
         recorder.start();
       } else {
         recorder.start(1000);
       }
     } catch {
+      if (prewarmedAudioCtx) {
+        void prewarmedAudioCtx.close().catch(() => {});
+      }
       releaseMediaTracks();
       mediaRecorderRef.current = null;
       setError('Could not start microphone capture. Please try again.');
@@ -778,8 +883,13 @@ export function useVoiceDictation({
     }
 
     updateStatus('recording');
-    startWaveform(stream, mySession);
-    startSpeechPreview(languageRef.current, mySession);
+    startWaveform(stream, mySession, prewarmedAudioCtx);
+    // On macOS/iOS Safari, starting webkitSpeechRecognition alongside MediaRecorder
+    // steals the hardware audio session and mutes MediaRecorder. Keep live preview
+    // enabled on Chromium/Edge while keeping Safari's audio track 100% unmuted.
+    if (!isSafari) {
+      startSpeechPreview(languageRef.current, mySession);
+    }
 
     const startedAt = Date.now();
     timerIntervalRef.current = setInterval(() => {
@@ -805,7 +915,7 @@ export function useVoiceDictation({
     (next: DictationLanguageHint) => {
       languageRef.current = next;
       setLanguageState(next);
-      if (statusRef.current === 'recording') {
+      if (statusRef.current === 'recording' && !isWebKitSafariBrowser()) {
         const mySession = sessionIdRef.current;
         speechRestartCountRef.current = 0;
         stopSpeechPreview();
