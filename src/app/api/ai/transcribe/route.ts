@@ -14,7 +14,7 @@ import {
   transcribeAndPolishAudio,
 } from '@/lib/ai/transcribe';
 import {
-  isPlausibleAudioBuffer,
+  detectAudioMimeFromBytes,
   MAX_AUDIO_BYTES,
   MIN_AUDIO_BYTES,
   normalizeAudioMimeType,
@@ -120,8 +120,13 @@ export async function POST(request: Request) {
     );
   }
 
-  const normalizedMime = normalizeAudioMimeType(audioEntry.type);
-  if (!normalizedMime) {
+  const rawDeclaredBase = (audioEntry.type || '').split(';')[0]?.trim().toLowerCase() ?? '';
+  const declaredAudioMime = normalizeAudioMimeType(audioEntry.type);
+  const isGenericBinaryMime =
+    rawDeclaredBase === '' || rawDeclaredBase === 'application/octet-stream';
+
+  // Reject explicitly non-audio MIME types (e.g., text/plain, application/pdf, image/*)
+  if (!declaredAudioMime && !isGenericBinaryMime) {
     return NextResponse.json(
       { error: 'Unsupported audio format. Please record using your browser microphone.' },
       { status: 415 }
@@ -145,9 +150,13 @@ export async function POST(request: Request) {
     );
   }
 
-  if (!isPlausibleAudioBuffer(audioBytes, normalizedMime)) {
+  // Use magic-byte container detection as the authoritative audio MIME so
+  // browser/runtime MIME quirks (e.g. Safari/Bun rewriting .webm/.mp4 to video/*)
+  // work seamlessly while still rejecting any disguised non-audio binary.
+  const normalizedMime = detectAudioMimeFromBytes(audioBytes);
+  if (!normalizedMime) {
     return NextResponse.json(
-      { error: 'Unrecognized audio file format.' },
+      { error: 'Unrecognized audio file format. Please try recording again.' },
       { status: 415 }
     );
   }

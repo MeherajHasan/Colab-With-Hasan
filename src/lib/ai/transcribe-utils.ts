@@ -14,9 +14,13 @@ export type DictationLanguageHint = 'auto' | 'en' | 'bn';
 
 export const ALLOWED_AUDIO_MIME_TYPES = new Set<string>([
   'audio/webm',
+  'video/webm',
   'audio/mp4',
+  'video/mp4',
   'audio/m4a',
   'audio/x-m4a',
+  'audio/aac',
+  'audio/x-aac',
   'audio/mpeg',
   'audio/mp3',
   'audio/ogg',
@@ -37,16 +41,23 @@ const ALLOWED_MP4_MAJOR_BRANDS = new Set<string>([
   'qt  ',
   '3gp4',
   '3gp5',
+  'avc1',
+  'mp4a',
+  'f4a ',
 ]);
 
 /**
- * Normalizes a browser MIME type (e.g. `audio/webm;codecs=opus`) to its base
- * allowlisted MIME string, or returns `null` if not allowed.
+ * Normalizes a browser or runtime MIME type (e.g. `audio/webm;codecs=opus`,
+ * `video/webm`, or Safari `video/mp4`) to a canonical `audio/*` MIME string,
+ * or returns `null` if not allowed.
  */
 export function normalizeAudioMimeType(rawMime: string | null | undefined): string | null {
   if (!rawMime) return null;
   const base = rawMime.split(';')[0]?.trim().toLowerCase() ?? '';
   if (!base || !ALLOWED_AUDIO_MIME_TYPES.has(base)) return null;
+  if (base === 'video/webm') return 'audio/webm';
+  if (base === 'video/mp4') return 'audio/mp4';
+  if (base === 'audio/x-aac') return 'audio/aac';
   return base;
 }
 
@@ -58,6 +69,7 @@ export function extensionForAudioMime(normalizedMime: string): string {
     case 'audio/mp4':
     case 'audio/m4a':
     case 'audio/x-m4a':
+    case 'audio/aac':
       return 'm4a';
     case 'audio/mpeg':
     case 'audio/mp3':
@@ -73,6 +85,90 @@ export function extensionForAudioMime(normalizedMime: string): string {
 }
 
 /**
+ * Detects the authoritative audio container MIME directly from magic bytes.
+ * Returns `null` for non-audio binaries (PDF, HEIC/AVIF, UTF-16LE text, HTML, etc.).
+ */
+export function detectAudioMimeFromBytes(bytes: Uint8Array): string | null {
+  if (bytes.byteLength < 12) return null;
+
+  // WebM / Matroska EBML header: 1A 45 DF A3
+  if (
+    bytes[0] === 0x1a &&
+    bytes[1] === 0x45 &&
+    bytes[2] === 0xdf &&
+    bytes[3] === 0xa3
+  ) {
+    return 'audio/webm';
+  }
+
+  // Ogg container ("OggS")
+  if (
+    bytes[0] === 0x4f &&
+    bytes[1] === 0x67 &&
+    bytes[2] === 0x67 &&
+    bytes[3] === 0x53
+  ) {
+    return 'audio/ogg';
+  }
+
+  // WAV container ("RIFF" ... "WAVE")
+  if (
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x41 &&
+    bytes[10] === 0x56 &&
+    bytes[11] === 0x45
+  ) {
+    return 'audio/wav';
+  }
+
+  // ISO BMFF MP4 / M4A / QuickTime ("ftyp" at offset 4 with valid box size & audio/MP4 brand)
+  if (bytes.byteLength >= 16) {
+    const boxSize =
+      ((bytes[0] << 24) >>> 0) + (bytes[1] << 16) + (bytes[2] << 8) + bytes[3];
+    const hasFtyp =
+      bytes[4] === 0x66 &&
+      bytes[5] === 0x74 &&
+      bytes[6] === 0x79 &&
+      bytes[7] === 0x70;
+    if (hasFtyp && boxSize >= 16 && boxSize <= bytes.byteLength) {
+      const brand = String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]);
+      if (ALLOWED_MP4_MAJOR_BRANDS.has(brand)) {
+        return 'audio/mp4';
+      }
+    }
+  }
+
+  // MP3 with ID3 tag ("ID3") or strict MPEG Layer III frame sync (rejects UTF-16LE BOM 0xFF 0xFE)
+  if (bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) {
+    return 'audio/mpeg';
+  }
+  if (bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0) {
+    const validVersion = (bytes[1] & 0x18) !== 0x08;
+    const isLayer3 = (bytes[1] & 0x06) === 0x02;
+    const bitrateIdx = bytes[2] & 0xf0;
+    const validBitrate = bitrateIdx !== 0x00 && bitrateIdx !== 0xf0;
+    const validSampleRate = (bytes[2] & 0x0c) !== 0x0c;
+    if (validVersion && isLayer3 && validBitrate && validSampleRate) {
+      return 'audio/mpeg';
+    }
+  }
+
+  // ADTS AAC stream header (0xFF 0xF1 or 0xFF 0xF9)
+  if (bytes[0] === 0xff && (bytes[1] === 0xf1 || bytes[1] === 0xf9)) {
+    const sampleRateIdx = (bytes[2] >> 2) & 0x0f;
+    if (sampleRateIdx < 13) {
+      return 'audio/mp4';
+    }
+  }
+
+  return null;
+}
+
+/**
  * Lightweight magic-byte signature verification so non-audio files masquerading
  * with an `audio/*` Content-Type (including PDFs, HEIC/AVIF images, and UTF-16LE
  * text files) are rejected before reaching upstream Whisper.
@@ -81,68 +177,25 @@ export function isPlausibleAudioBuffer(
   bytes: Uint8Array,
   normalizedMime: string
 ): boolean {
-  if (bytes.byteLength < 12) return false;
+  const detected = detectAudioMimeFromBytes(bytes);
+  if (!detected) return false;
 
   switch (normalizedMime) {
     case 'audio/webm':
-      // EBML header: 1A 45 DF A3
-      return (
-        bytes[0] === 0x1a &&
-        bytes[1] === 0x45 &&
-        bytes[2] === 0xdf &&
-        bytes[3] === 0xa3
-      );
+      return detected === 'audio/webm';
     case 'audio/ogg':
-      // "OggS"
-      return (
-        bytes[0] === 0x4f &&
-        bytes[1] === 0x67 &&
-        bytes[2] === 0x67 &&
-        bytes[3] === 0x53
-      );
+      return detected === 'audio/ogg';
     case 'audio/wav':
     case 'audio/x-wav':
-      // "RIFF" ... "WAVE"
-      return (
-        bytes[0] === 0x52 &&
-        bytes[1] === 0x49 &&
-        bytes[2] === 0x46 &&
-        bytes[3] === 0x46 &&
-        bytes[8] === 0x57 &&
-        bytes[9] === 0x41 &&
-        bytes[10] === 0x56 &&
-        bytes[11] === 0x45
-      );
+      return detected === 'audio/wav';
     case 'audio/mp4':
     case 'audio/m4a':
-    case 'audio/x-m4a': {
-      // ISO BMFF box header: valid box size + "ftyp" at offset 4 + audio/MP4 major brand
-      if (bytes.byteLength < 16) return false;
-      const boxSize =
-        ((bytes[0] << 24) >>> 0) + (bytes[1] << 16) + (bytes[2] << 8) + bytes[3];
-      const hasFtyp =
-        bytes[4] === 0x66 &&
-        bytes[5] === 0x74 &&
-        bytes[6] === 0x79 &&
-        bytes[7] === 0x70;
-      if (!hasFtyp || boxSize < 16 || boxSize > bytes.byteLength) return false;
-      const brand = String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]);
-      return ALLOWED_MP4_MAJOR_BRANDS.has(brand);
-    }
+    case 'audio/x-m4a':
+    case 'audio/aac':
+      return detected === 'audio/mp4';
     case 'audio/mpeg':
-    case 'audio/mp3': {
-      // ID3 tag ("ID3") OR MPEG Layer III (MP3) frame sync (rejects UTF-16LE BOM 0xFF 0xFE)
-      const hasId3 =
-        bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33;
-      if (hasId3) return true;
-      const hasSync = bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0;
-      const validVersion = (bytes[1] & 0x18) !== 0x08;
-      const isLayer3 = (bytes[1] & 0x06) === 0x02;
-      const bitrateIdx = bytes[2] & 0xf0;
-      const validBitrate = bitrateIdx !== 0x00 && bitrateIdx !== 0xf0;
-      const validSampleRate = (bytes[2] & 0x0c) !== 0x0c;
-      return hasSync && validVersion && isLayer3 && validBitrate && validSampleRate;
-    }
+    case 'audio/mp3':
+      return detected === 'audio/mpeg';
     default:
       return false;
   }
