@@ -184,12 +184,10 @@ export function useVoiceDictation({
   const abortControllerRef = useRef<AbortController | null>(null);
   const timerIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  // Web Audio waveform & input-level refs
+  // Web Audio waveform refs
   const audioContextRef = useRef<AudioContext | null>(null);
   const rafIdRef = useRef<number | null>(null);
   const lastWaveTickRef = useRef<number>(0);
-  const peakRmsRef = useRef<number>(0);
-  const runningSampleFramesRef = useRef<number>(0);
 
   // Web Speech live interim preview refs
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
@@ -394,13 +392,18 @@ export function useVoiceDictation({
         const analyser = ctx.createAnalyser();
         analyser.fftSize = 256;
         analyser.smoothingTimeConstant = 0.72;
+        // Connect through a zero-gain node to destination so WebKit/Safari's
+        // pull-based Web Audio graph actively pumps frames into AnalyserNode
+        // without producing any speaker output or echo.
+        const silentGain = ctx.createGain();
+        silentGain.gain.value = 0;
         source.connect(analyser);
+        analyser.connect(silentGain);
+        silentGain.connect(ctx.destination);
         audioContextRef.current = ctx;
 
         const freqData = new Uint8Array(analyser.frequencyBinCount);
         const timeData = new Uint8Array(analyser.fftSize);
-        peakRmsRef.current = 0;
-        runningSampleFramesRef.current = 0;
 
         const tick = (now: number) => {
           if (
@@ -416,19 +419,12 @@ export function useVoiceDictation({
             analyser.getByteFrequencyData(freqData);
             analyser.getByteTimeDomainData(timeData);
 
-            // Compute true time-domain RMS amplitude to detect dead/muted mic inputs
             let sumSq = 0;
             for (let i = 0; i < timeData.length; i++) {
               const centered = (timeData[i] - 128) / 128;
               sumSq += centered * centered;
             }
             const rms = Math.sqrt(sumSq / timeData.length);
-            if (ctx.state === 'running') {
-              runningSampleFramesRef.current += 1;
-              if (rms > peakRmsRef.current) {
-                peakRmsRef.current = rms;
-              }
-            }
 
             const nextBars: number[] = [];
             const usableBins = Math.max(WAVEFORM_BAR_COUNT, Math.min(freqData.length, 24));
@@ -472,18 +468,6 @@ export function useVoiceDictation({
         setLiveDraft('');
         setElapsedSeconds(0);
         setError('Recording exceeded the 4 MB limit. Try a shorter dictation.');
-        return;
-      }
-
-      // If Web Audio was actively running and captured pure digital silence for the entire
-      // recording, alert the user immediately instead of sending silence to Whisper.
-      if (runningSampleFramesRef.current >= 10 && peakRmsRef.current < 0.0015) {
-        updateStatus('idle');
-        setLiveDraft('');
-        setElapsedSeconds(0);
-        setError(
-          'No microphone sound was captured. Check that your mic is unmuted and selected in system settings, then try again.'
-        );
         return;
       }
 
@@ -760,8 +744,6 @@ export function useVoiceDictation({
     recordedBytesRef.current = 0;
     finalDraftRef.current = '';
     speechRestartCountRef.current = 0;
-    peakRmsRef.current = 0;
-    runningSampleFramesRef.current = 0;
     setLiveDraft('');
     setElapsedSeconds(0);
     stopIntentRef.current = 'cancel';
@@ -772,12 +754,10 @@ export function useVoiceDictation({
 
     let recorder: MediaRecorder;
     try {
-      // On Safari/WebKit, let CoreAudio/AVFoundation pick its native AAC bitrate
-      // (forcing 32 kbps on MP4/AAC can produce corrupted or silent frames).
+      // On Safari/WebKit, let MediaRecorder pick its native AVFoundation audio container
+      // & default bitrate without forcing options that can glitch CoreAudio encoding.
       if (isSafari) {
-        recorder = preferredMime
-          ? new MediaRecorder(stream, { mimeType: preferredMime })
-          : new MediaRecorder(stream);
+        recorder = new MediaRecorder(stream);
       } else {
         recorder = preferredMime
           ? new MediaRecorder(stream, {
