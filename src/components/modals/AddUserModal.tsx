@@ -82,26 +82,29 @@ export function AddUserModal({ onClose }: AddUserModalProps) {
           exit={{ opacity: 0, y: 6 }}
           transition={{ duration: 0.16 }}
         >
-          <button
-            type="button"
-            className="absolute top-3.5 right-3.5 btn btn-icon btn-ghost"
-            onClick={() => {
-              if (createdOtp) router.refresh();
-              onClose();
-            }}
-            aria-label="Close"
-          >
-            <X size={16} />
-          </button>
-
-          <h2 className="font-display text-lg font-semibold text-ink mb-1">
-            {createdOtp ? 'Invite created' : 'Add new researcher'}
-          </h2>
-          <p className="font-serif text-sm text-slate mb-6">
-            {createdOtp
-              ? 'Share the setup code below with your collaborator.'
-              : 'Create an account and send them an invite email with a one-time setup code.'}
-          </p>
+          <div className="flex items-start justify-between gap-3 mb-6">
+            <div className="min-w-0">
+              <h2 className="font-display text-lg font-semibold text-ink mb-1">
+                {createdOtp ? 'Invite created' : 'Add new researcher'}
+              </h2>
+              <p className="font-serif text-sm text-slate">
+                {createdOtp
+                  ? 'Share the setup code below with your collaborator.'
+                  : 'Create an account and send them an invite email with a one-time setup code.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              className="btn btn-icon btn-ghost shrink-0 -mt-1 -mr-1.5"
+              onClick={() => {
+                if (createdOtp) router.refresh();
+                onClose();
+              }}
+              aria-label="Close"
+            >
+              <X size={16} />
+            </button>
+          </div>
 
           {createdOtp ? (
             <div className="space-y-4 text-center py-2">

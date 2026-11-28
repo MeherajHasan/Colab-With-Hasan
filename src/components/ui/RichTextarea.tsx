@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useRef, useState, useEffect } from 'react';
+import React, { useRef, useState, useEffect, useLayoutEffect, useCallback } from 'react';
 import {
   Bold,
   Italic,
@@ -20,6 +20,24 @@ import { BorderTrace } from './FloatingField';
 import { VoiceDictationBar, VoiceMicButton } from './VoiceDictation';
 import { useVoiceDictation } from '@/hooks/useVoiceDictation';
 import { mergeDictatedText } from '@/lib/ai/transcribe-utils';
+
+const useIsomorphicLayoutEffect =
+  typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
+function findScrollableAncestor(el: HTMLElement | null): HTMLElement | null {
+  let parent = el?.parentElement ?? null;
+  while (parent) {
+    const { overflowY } = window.getComputedStyle(parent);
+    if (
+      (overflowY === 'auto' || overflowY === 'scroll') &&
+      parent.scrollHeight > parent.clientHeight
+    ) {
+      return parent;
+    }
+    parent = parent.parentElement;
+  }
+  return null;
+}
 
 interface RichTextareaProps {
   value: string;
@@ -50,6 +68,50 @@ export function RichTextarea({
   const tableMenuRef = useRef<HTMLDivElement>(null);
   const valueRef = useRef(value);
   const cursorSelectionRef = useRef<{ start: number; end: number } | null>(null);
+  const lastMeasuredWidthRef = useRef<number>(0);
+
+  const minHeightPx = Math.max(minRows * 24, 75);
+
+  const syncTextareaHeight = useCallback(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+
+    const scrollParent = findScrollableAncestor(el);
+    const savedScrollTop = scrollParent?.scrollTop ?? 0;
+
+    el.style.height = 'auto';
+    const nextHeight = Math.max(minHeightPx, el.scrollHeight);
+    el.style.height = `${nextHeight}px`;
+
+    if (scrollParent) {
+      scrollParent.scrollTop = savedScrollTop;
+    }
+  }, [minHeightPx]);
+
+  useIsomorphicLayoutEffect(() => {
+    if (!isPreview) {
+      syncTextareaHeight();
+    }
+  }, [value, isPreview, syncTextareaHeight]);
+
+  useEffect(() => {
+    if (isPreview) return;
+    const el = textareaRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+
+    lastMeasuredWidthRef.current = el.clientWidth;
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (!entry) return;
+      const nextWidth = Math.round(entry.contentRect.width);
+      if (nextWidth !== lastMeasuredWidthRef.current && nextWidth > 0) {
+        lastMeasuredWidthRef.current = nextWidth;
+        syncTextareaHeight();
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [isPreview, syncTextareaHeight]);
 
   useEffect(() => {
     valueRef.current = value;
@@ -724,8 +786,8 @@ export function RichTextarea({
           placeholder={placeholder}
           disabled={disabled}
           rows={minRows}
-          className="w-full bg-transparent! p-3 text-sm font-serif text-ink placeholder:text-slate border-0! focus:outline-none focus:ring-0! focus:shadow-none! resize-y"
-          style={{ minHeight: `${Math.max(minRows * 24, 75)}px` }}
+          className="w-full bg-transparent! p-3 text-sm font-serif text-ink placeholder:text-slate border-0! focus:outline-none focus:ring-0! focus:shadow-none! resize-none overflow-hidden"
+          style={{ minHeight: `${minHeightPx}px` }}
         />
       )}
     </div>

@@ -162,26 +162,27 @@ export function CreateProjectModal({
           exit={{ opacity: 0, y: 6 }}
           transition={{ duration: 0.16 }}
         >
-          <div className="relative px-6 pt-6 pb-4 shrink-0 border-b border-hairline">
+          <div className="flex items-start justify-between gap-3 px-6 pt-5 pb-4 shrink-0 border-b border-hairline">
+            <div className="min-w-0">
+              <h2
+                id={titleId}
+                className="font-display text-lg font-semibold text-ink mb-1"
+              >
+                New research project
+              </h2>
+              <p className="font-serif text-sm text-slate">
+                Configure a manuscript workspace, research domains, target venue, and initial collaborators.
+              </p>
+            </div>
             <button
               type="button"
-              className="absolute top-3.5 right-3.5 btn btn-icon btn-ghost"
+              className="btn btn-icon btn-ghost shrink-0 -mt-1 -mr-1.5"
               onClick={handleClose}
               disabled={isSubmitting}
               aria-label="Close"
             >
               <X size={16} />
             </button>
-
-            <h2
-              id={titleId}
-              className="font-display text-lg font-semibold text-ink mb-1 pr-8"
-            >
-              New research project
-            </h2>
-            <p className="font-serif text-sm text-slate">
-              Configure a manuscript workspace, research domains, target venue, and initial collaborators.
-            </p>
           </div>
 
           <form

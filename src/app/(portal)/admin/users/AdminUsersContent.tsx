@@ -324,7 +324,7 @@ export function AdminUsersContent({ users, currentUser }: AdminUsersContentProps
           <div className="relative w-full max-w-md bg-surface border border-hairline rounded-[2px] p-6 shadow-2xl space-y-4 text-center">
             <button
               type="button"
-              className="absolute top-3.5 right-3.5 btn btn-icon btn-ghost"
+              className="absolute! top-3.5 right-3.5 btn btn-icon btn-ghost"
               onClick={() => setResetOtpInfo(null)}
               aria-label="Close"
             >

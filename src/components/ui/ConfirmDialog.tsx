@@ -92,7 +92,7 @@ export function ConfirmDialog({
           >
             <button
               type="button"
-              className="absolute top-3.5 right-3.5 btn btn-icon btn-ghost"
+              className="absolute! top-3.5 right-3.5 btn btn-icon btn-ghost"
               onClick={onClose}
               disabled={loading}
               aria-label="Close dialog"

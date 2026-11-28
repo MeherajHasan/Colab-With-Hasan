@@ -62,21 +62,24 @@ export function AddCollaboratorModal({
           exit={{ opacity: 0, y: 6 }}
           transition={{ duration: 0.16 }}
         >
-          <button
-            type="button"
-            className="absolute top-3.5 right-3.5 btn btn-icon btn-ghost"
-            onClick={onClose}
-            aria-label="Close"
-          >
-            <X size={16} />
-          </button>
-
-          <h2 className="font-display text-lg font-semibold text-ink mb-1">
-            Add collaborator
-          </h2>
-          <p className="font-serif text-sm text-slate mb-4">
-            Select an existing researcher to add to this manuscript workspace.
-          </p>
+          <div className="flex items-start justify-between gap-3 mb-4">
+            <div className="min-w-0">
+              <h2 className="font-display text-lg font-semibold text-ink mb-1">
+                Add collaborator
+              </h2>
+              <p className="font-serif text-sm text-slate">
+                Select an existing researcher to add to this manuscript workspace.
+              </p>
+            </div>
+            <button
+              type="button"
+              className="btn btn-icon btn-ghost shrink-0 -mt-1 -mr-1.5"
+              onClick={onClose}
+              aria-label="Close"
+            >
+              <X size={16} />
+            </button>
+          </div>
 
           {error && (
             <div className="rounded-[var(--radius)] bg-danger/10 border border-danger/20 px-4 py-3 text-sm text-danger mb-4">
