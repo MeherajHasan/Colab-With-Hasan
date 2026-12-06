@@ -9,7 +9,9 @@ const GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/models
 const GROQ_BASE_URL = 'https://api.groq.com/openai/v1';
 const GROQ_CHAT_URL = `${GROQ_BASE_URL}/chat/completions`;
 const GROQ_MODELS_URL = `${GROQ_BASE_URL}/models`;
-const OPENROUTER_CHAT_URL = 'https://openrouter.ai/api/v1/chat/completions';
+const OPENROUTER_BASE_URL = 'https://openrouter.ai/api/v1';
+const OPENROUTER_CHAT_URL = `${OPENROUTER_BASE_URL}/chat/completions`;
+const OPENROUTER_MODELS_URL = `${OPENROUTER_BASE_URL}/models`;
 
 const FALLBACK_GEMINI_EMBEDDING_MODELS = ['gemini-embedding-001', 'text-embedding-004'] as const;
 const FALLBACK_GEMINI_TEXT_MODELS = [
@@ -28,10 +30,9 @@ const FALLBACK_GROQ_TEXT_MODELS = [
 ] as const;
 const FALLBACK_OPENROUTER_FREE_MODELS = [
   'openrouter/free',
-  'meta-llama/llama-3.3-70b-instruct:free',
-  'google/gemma-3-27b-it:free',
-  'qwen/qwen3-next-80b-a3b-instruct:free',
-  'mistralai/mistral-small-3.1-24b-instruct:free',
+  'google/gemma-4-31b-it:free',
+  'nvidia/nemotron-3.5-lightning:free',
+  'nvidia/nemotron-3-ultra-550b-a55b:free',
 ] as const;
 
 const EMBEDDING_DIM = 768;
@@ -295,8 +296,14 @@ interface GroqModelCache {
   fetchedAt: number;
 }
 
+interface OpenRouterModelCache {
+  freeModels: string[];
+  fetchedAt: number;
+}
+
 let geminiModelCache: GeminiModelCache | null = null;
 let groqModelCache: GroqModelCache | null = null;
+let openRouterModelCache: OpenRouterModelCache | null = null;
 
 function keyFingerprint(key: string): string {
   // Used strictly in-memory to invalidate cache if env key changes; never logged
@@ -554,6 +561,68 @@ async function discoverGroqModels(groqKey: string): Promise<string[]> {
   }
 
   return [...FALLBACK_GROQ_TEXT_MODELS];
+}
+
+const OPENROUTER_FREE_EXCLUDE_RE = /^~|toolcall|omni|embed|whisper|tts|image|vision-only|guard|1\.7b|1b|2b/i;
+
+function rankOpenRouterFreeModel(id: string): number {
+  const lower = id.toLowerCase();
+  if (lower === 'openrouter/free') return 10_000;
+  let score = 2000;
+  if (lower.includes('gemma')) score = 4600;
+  else if (lower.includes('llama')) score = 4500;
+  else if (lower.includes('qwen')) score = 4400;
+  else if (lower.includes('deepseek')) score = 4300;
+  else if (lower.includes('nemotron')) score = 4200;
+  else if (lower.includes('mistral')) score = 4100;
+
+  if (lower.includes('lightning') || lower.includes('flash')) score += 200;
+  if (lower.includes('70b') || lower.includes('31b') || lower.includes('32b') || lower.includes('ultra')) score += 150;
+  if (lower.includes('reasoning')) score -= 120;
+  return score;
+}
+
+async function discoverOpenRouterFreeModels(): Promise<string[]> {
+  if (
+    openRouterModelCache &&
+    Date.now() - openRouterModelCache.fetchedAt < MODEL_CACHE_TTL_MS
+  ) {
+    return openRouterModelCache.freeModels;
+  }
+
+  try {
+    const response = await fetch(OPENROUTER_MODELS_URL, {
+      method: 'GET',
+      signal: AbortSignal.timeout(DISCOVERY_TIMEOUT_MS),
+    });
+
+    if (response.ok) {
+      const data = (await response.json()) as { data?: Array<{ id?: string }> };
+      const raw = Array.isArray(data.data) ? data.data : [];
+      const candidates = raw
+        .filter(
+          (m): m is { id: string } =>
+            typeof m.id === 'string' &&
+            (m.id === 'openrouter/free' || m.id.endsWith(':free')) &&
+            !OPENROUTER_FREE_EXCLUDE_RE.test(m.id)
+        )
+        .map((m) => m.id.trim());
+
+      const ranked = [...new Set(['openrouter/free', ...candidates])]
+        .sort((a, b) => rankOpenRouterFreeModel(b) - rankOpenRouterFreeModel(a))
+        .slice(0, 8);
+
+      if (ranked.length > 0) {
+        openRouterModelCache = { freeModels: ranked, fetchedAt: Date.now() };
+        console.info('[Lumi AI] Discovered OpenRouter free models:', ranked.slice(0, 4).join(', '));
+        return ranked;
+      }
+    }
+  } catch {
+    console.warn('[Lumi AI] OpenRouter /models discovery failed; using fallback list.');
+  }
+
+  return [...FALLBACK_OPENROUTER_FREE_MODELS];
 }
 
 // ---- Embeddings (Gemini free tier, 768-dim) ----
@@ -1119,7 +1188,7 @@ async function callOpenRouterText(
   options: GenerateTextOptions,
   deadline: number | null
 ): Promise<string | null> {
-  const allModels = [...FALLBACK_OPENROUTER_FREE_MODELS];
+  const allModels = await discoverOpenRouterFreeModels();
   const available = allModels.filter((m) => !isModelCoolingDown('openrouter', m));
   const candidates = (available.length > 0 ? available : allModels).slice(0, 4);
 
