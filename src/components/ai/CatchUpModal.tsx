@@ -32,6 +32,7 @@ interface CatchUpModalProps {
 const PROVIDER_LABELS: Record<AiProviderName, string> = {
   gemini: 'Gemini',
   groq: 'Groq',
+  openrouter: 'OpenRouter',
   deterministic: 'Local Summary',
 };
 

@@ -107,7 +107,7 @@ export async function POST(request: Request) {
     return NextResponse.json(
       {
         error: profile.is_owner
-          ? 'Lumi AI is not configured yet. Add GEMINI_API_KEY or GROQ_API_KEY to enable it.'
+          ? 'Lumi AI is not configured yet. Add GEMINI_API_KEY, GROQ_API_KEY, or OPENROUTER_API_KEY to enable it.'
           : 'Lumi AI is not configured yet. Please contact the project owner.',
       },
       { status: 503 }
@@ -122,8 +122,8 @@ export async function POST(request: Request) {
           wrapUntrustedData(
             'prior_conversation',
             history
-              .slice(-6)
-              .map((m) => `${m.role === 'assistant' ? 'Assistant' : 'User'}: ${m.content}`)
+              .slice(-4)
+              .map((m) => `${m.role === 'assistant' ? 'Assistant' : 'User'}: ${m.content.slice(0, 700)}`)
               .join('\n---\n')
           ),
         ]

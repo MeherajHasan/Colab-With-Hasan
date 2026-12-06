@@ -1,37 +1,56 @@
 import 'server-only';
 
 // Free-tier LLM & embedding gateway using native fetch only (zero paid SDKs).
-// Primary: Google AI Studio (Gemini). Automatic fallback: Groq.
+// Supports Groq LPU (<1s fast path), Google AI Studio (Gemini 1M-context primary for long docs & fallback),
+// and optional OpenRouter free-tier fallback (OPENROUTER_API_KEY).
 // Dynamically discovers active models via `/models` (cached 6h) so retired model IDs never cause 404s.
 
 const GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
 const GROQ_BASE_URL = 'https://api.groq.com/openai/v1';
 const GROQ_CHAT_URL = `${GROQ_BASE_URL}/chat/completions`;
 const GROQ_MODELS_URL = `${GROQ_BASE_URL}/models`;
+const OPENROUTER_CHAT_URL = 'https://openrouter.ai/api/v1/chat/completions';
 
 const FALLBACK_GEMINI_EMBEDDING_MODELS = ['gemini-embedding-001', 'text-embedding-004'] as const;
 const FALLBACK_GEMINI_TEXT_MODELS = [
+  'gemini-3.6-flash',
+  'gemini-3-flash-preview',
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
   'gemini-flash-latest',
-  'gemini-2.5-flash',
-  'gemini-2.0-flash',
 ] as const;
 const FALLBACK_GROQ_TEXT_MODELS = [
+  'qwen/qwen3.8-27b',
+  'openai/gpt-oss-120b',
+  'openai/gpt-oss-20b',
   'llama-3.3-70b-versatile',
   'llama-3.1-8b-instant',
+] as const;
+const FALLBACK_OPENROUTER_FREE_MODELS = [
+  'openrouter/free',
+  'meta-llama/llama-3.3-70b-instruct:free',
+  'google/gemma-3-27b-it:free',
+  'qwen/qwen3-next-80b-a3b-instruct:free',
+  'mistralai/mistral-small-3.1-24b-instruct:free',
 ] as const;
 
 const EMBEDDING_DIM = 768;
 const DISCOVERY_TIMEOUT_MS = 6_000;
 const EMBEDDING_TIMEOUT_MS = 8_000;
-const GEMINI_TEXT_TIMEOUT_MS = 9_500;
-const GROQ_TEXT_TIMEOUT_MS = 10_000;
-const DEFAULT_GENERATE_DEADLINE_MS = 22_000;
-const MAX_MODELS_PER_PROVIDER = 2;
+const GEMINI_TEXT_TIMEOUT_MS = 6_500;
+const GROQ_TEXT_TIMEOUT_MS = 8_000;
+const OPENROUTER_TEXT_TIMEOUT_MS = 9_500;
+const DEFAULT_GENERATE_DEADLINE_MS = 32_000;
+const MAX_MODELS_PER_PROVIDER = 5;
 const MIN_ATTEMPT_BUDGET_MS = 1_500;
 const MODEL_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
 const MODEL_COOLDOWN_MS = 3 * 60 * 1000; // 3-minute cooldown after HTTP 429/503
+const MODEL_TIMEOUT_COOLDOWN_MS = 90 * 1000; // 90-second cooldown after request timeout
+const MODEL_PERMANENT_COOLDOWN_MS = 6 * 60 * 60 * 1000; // 6-hour cooldown after HTTP 404 (deprecated)
+/** Groq free-tier models cap at 6,000–8,000 TPM; keep input safely under 4,800 tokens to leave headroom for output & back-to-back turns. */
+export const GROQ_SAFE_INPUT_TOKENS = 4_800;
 
-// Per-model cooldown map so overloaded (503) or rate-limited (429) models are skipped in 0ms
+// Per-model cooldown map so overloaded (503), rate-limited (429), timed-out, or retired (404) models are skipped in 0ms
 const modelCooldownUntil = new Map<string, number>();
 
 function isModelCoolingDown(provider: LlmProvider, model: string): boolean {
@@ -44,16 +63,20 @@ function isModelCoolingDown(provider: LlmProvider, model: string): boolean {
   return true;
 }
 
-function markModelCoolingDown(provider: LlmProvider, model: string): void {
-  modelCooldownUntil.set(`${provider}:${model}`, Date.now() + MODEL_COOLDOWN_MS);
+function markModelCoolingDown(
+  provider: LlmProvider,
+  model: string,
+  durationMs = MODEL_COOLDOWN_MS
+): void {
+  modelCooldownUntil.set(`${provider}:${model}`, Date.now() + durationMs);
 }
 
 const GEMINI_TEXT_EXCLUDE_RE =
-  /tts|image|audio|robotics|computer-use|embedding|aqa|imagen|veo|lyria|live|native-audio|preview-tts|deep-research/i;
+  /tts|image|audio|robotics|computer-use|embedding|aqa|imagen|veo|lyria|live|native-audio|preview-tts|deep-research|transcribe|nano-banana|omni-|customtools|gemini-4-(?:argon|carbon|hydrogen|neon)/i;
 const GROQ_CHAT_EXCLUDE_RE =
   /whisper|tts|orpheus|guard|safeguard|prompt-guard|playai|distil-whisper|embedding|vision-preview/i;
 
-export type LlmProvider = 'gemini' | 'groq';
+export type LlmProvider = 'gemini' | 'groq' | 'openrouter';
 export type EmbeddingTaskType = 'RETRIEVAL_DOCUMENT' | 'RETRIEVAL_QUERY';
 
 /**
@@ -136,9 +159,76 @@ function getGroqApiKey(): string | null {
   return key && key.length > 0 ? key : null;
 }
 
-/** True when at least one free-tier provider key (Gemini or Groq) is configured. */
+function getOpenRouterApiKey(): string | null {
+  const key = process.env.OPENROUTER_API_KEY?.trim();
+  return key && key.length > 0 ? key : null;
+}
+
+/** True when at least one free-tier provider key (Gemini, Groq, or OpenRouter) is configured. */
 export function isAiConfigured(): boolean {
-  return Boolean(getGeminiApiKey() || getGroqApiKey());
+  return Boolean(getGeminiApiKey() || getGroqApiKey() || getOpenRouterApiKey());
+}
+
+/** Conservative token estimate (~3.5 chars/token accounts for code, punctuation, and Bangla script). */
+export function estimatePromptTokens(options: {
+  systemPrompt: string;
+  userPrompt: string;
+  history?: ChatHistoryMessage[];
+}): number {
+  let totalChars = options.systemPrompt.length + options.userPrompt.length;
+  if (options.history) {
+    for (const msg of options.history) {
+      totalChars += msg.content.length + 16;
+    }
+  }
+  return Math.ceil(totalChars / 3.5);
+}
+
+/**
+ * Compacts `userPrompt` and `history` to fit comfortably under a provider's per-request
+ * token ceiling (such as Groq's 8,000 TPM free-tier limit) while preserving the system
+ * prompt, opening metadata, and trailing user question intact.
+ */
+export function compactOptionsForTokenBudget(
+  options: GenerateTextOptions,
+  maxInputTokens = GROQ_SAFE_INPUT_TOKENS
+): GenerateTextOptions {
+  const estimated = estimatePromptTokens(options);
+  if (estimated <= maxInputTokens) {
+    return options;
+  }
+
+  const maxTotalChars = Math.max(4_000, Math.floor(maxInputTokens * 3.4));
+  const systemChars = options.systemPrompt.length;
+  const trimmedHistory = options.history
+    ? options.history.slice(-2).map((m) => ({
+        role: m.role,
+        content: m.content.slice(0, 500),
+      }))
+    : undefined;
+  const historyChars = (trimmedHistory ?? []).reduce((acc, m) => acc + m.content.length + 16, 0);
+  const allowedUserChars = Math.max(2_400, maxTotalChars - systemChars - historyChars);
+
+  let nextUserPrompt = options.userPrompt;
+  if (nextUserPrompt.length > allowedUserChars) {
+    // Preserve the tail (Current User Question) and the head (Project Metadata + top sources)
+    const questionMarker = '\nCurrent User Question:';
+    const qIdx = nextUserPrompt.lastIndexOf(questionMarker);
+    const tail =
+      qIdx !== -1 && nextUserPrompt.length - qIdx <= Math.floor(allowedUserChars * 0.45)
+        ? nextUserPrompt.slice(qIdx)
+        : nextUserPrompt.slice(-Math.min(1_200, Math.floor(allowedUserChars * 0.35)));
+    const notice = '\n\n[...additional excerpts trimmed to fit free-tier provider token budget...]\n';
+    const headBudget = Math.max(800, allowedUserChars - tail.length - notice.length);
+    nextUserPrompt = `${nextUserPrompt.slice(0, headBudget).trimEnd()}${notice}${tail}`;
+  }
+
+  return {
+    ...options,
+    userPrompt: nextUserPrompt,
+    history: trimmedHistory,
+    maxTokens: Math.min(options.maxTokens ?? 1200, 900),
+  };
 }
 
 /**
@@ -330,7 +420,7 @@ async function discoverGeminiModels(
 
     const textModels = [...new Set(textCandidates)]
       .sort((a, b) => rankGeminiTextModel(b) - rankGeminiTextModel(a))
-      .slice(0, 6);
+      .slice(0, 10);
 
     const embeddingModels = [...new Set(embeddingCandidates)]
       .sort((a, b) => rankGeminiEmbeddingModel(b) - rankGeminiEmbeddingModel(a))
@@ -448,7 +538,7 @@ async function discoverGroqModels(groqKey: string): Promise<string[]> {
 
     const chatModels = [...new Set(candidates)]
       .sort((a, b) => rankGroqChatModel(b) - rankGroqChatModel(a))
-      .slice(0, 6);
+      .slice(0, 8);
 
     if (chatModels.length > 0) {
       groqModelCache = {
@@ -864,8 +954,10 @@ async function callGeminiText(
       });
 
       if (!response.ok) {
-        if (response.status === 429 || response.status === 503) {
-          markModelCoolingDown('gemini', model);
+        if (response.status === 404) {
+          markModelCoolingDown('gemini', model, MODEL_PERMANENT_COOLDOWN_MS);
+        } else if (response.status === 429 || response.status === 503) {
+          markModelCoolingDown('gemini', model, MODEL_COOLDOWN_MS);
         }
         const errSummary = await readConciseProviderError(response);
         console.warn(
@@ -899,6 +991,9 @@ async function callGeminiText(
       if (result.status === 408) break;
     } catch (err) {
       const errName = err instanceof Error ? err.name : 'Error';
+      if (errName === 'TimeoutError' || errName === 'AbortError') {
+        markModelCoolingDown('gemini', model, MODEL_TIMEOUT_COOLDOWN_MS);
+      }
       console.warn(`[Lumi AI] Gemini model ${model} failed (${errName}); trying next.`);
       continue;
     }
@@ -910,7 +1005,8 @@ async function callGeminiText(
 async function callGroqText(
   groqKey: string,
   options: GenerateTextOptions,
-  deadline: number | null
+  deadline: number | null,
+  alreadyCompacted = false
 ): Promise<string | null> {
   const allGroqModels = await discoverGroqModels(groqKey);
   const availableGroq = allGroqModels.filter((m) => !isModelCoolingDown('groq', m));
@@ -918,15 +1014,21 @@ async function callGroqText(
     0,
     MAX_MODELS_PER_PROVIDER
   );
-  const messages: GroqMessage[] = [{ role: 'system', content: options.systemPrompt }];
 
-  if (options.history && options.history.length > 0) {
-    for (const msg of options.history) {
-      messages.push({ role: msg.role, content: msg.content });
+  const buildMessages = (opts: GenerateTextOptions): GroqMessage[] => {
+    const msgs: GroqMessage[] = [{ role: 'system', content: opts.systemPrompt }];
+    if (opts.history && opts.history.length > 0) {
+      for (const msg of opts.history) {
+        msgs.push({ role: msg.role, content: msg.content });
+      }
     }
-  }
+    msgs.push({ role: 'user', content: opts.userPrompt });
+    return msgs;
+  };
 
-  messages.push({ role: 'user', content: options.userPrompt });
+  let activeOptions = options;
+  let compacted = alreadyCompacted;
+  let messages = buildMessages(activeOptions);
 
   for (const model of chatModels) {
     const attemptTimeout = computeAttemptTimeout(GROQ_TEXT_TIMEOUT_MS, deadline);
@@ -934,29 +1036,48 @@ async function callGroqText(
     const attemptStart = Date.now();
 
     try {
-      const body: Record<string, unknown> = {
-        model,
-        messages,
-        temperature: options.temperature ?? 0.2,
-        max_tokens: options.maxTokens ?? 1200,
+      const sendGroq = async (opts: GenerateTextOptions, msgs: GroqMessage[], timeoutMs: number) => {
+        const body: Record<string, unknown> = {
+          model,
+          messages: msgs,
+          temperature: opts.temperature ?? 0.2,
+          max_tokens: opts.maxTokens ?? 1200,
+        };
+        if (opts.jsonMode) {
+          body.response_format = { type: 'json_object' };
+        }
+        return fetch(GROQ_CHAT_URL, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${groqKey}`,
+          },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(timeoutMs),
+        });
       };
-      if (options.jsonMode) {
-        body.response_format = { type: 'json_object' };
+
+      let response = await sendGroq(activeOptions, messages, attemptTimeout);
+
+      // Handle Groq free-tier 413 Request Too Large (TPM ceiling) by compacting prompt once
+      if (!response.ok && response.status === 413 && !compacted) {
+        const errSummary = await readConciseProviderError(response);
+        console.warn(
+          `[Lumi AI] Groq model ${model} returned HTTP 413 (${errSummary}); retrying with compacted context.`
+        );
+        compacted = true;
+        activeOptions = compactOptionsForTokenBudget(options, 3_600);
+        messages = buildMessages(activeOptions);
+        const retryTimeout = computeAttemptTimeout(GROQ_TEXT_TIMEOUT_MS, deadline);
+        if (retryTimeout === null) break;
+        response = await sendGroq(activeOptions, messages, retryTimeout);
       }
 
-      const response = await fetch(GROQ_CHAT_URL, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${groqKey}`,
-        },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(attemptTimeout),
-      });
-
       if (!response.ok) {
-        if (response.status === 429 || response.status === 503) {
-          markModelCoolingDown('groq', model);
+        if (response.status === 404) {
+          markModelCoolingDown('groq', model, MODEL_PERMANENT_COOLDOWN_MS);
+        } else if (response.status === 429 || response.status === 503) {
+          markModelCoolingDown('groq', model, MODEL_COOLDOWN_MS);
         }
         const errSummary = await readConciseProviderError(response);
         console.warn(
@@ -965,6 +1086,7 @@ async function callGroqText(
         if (
           response.status === 400 ||
           response.status === 404 ||
+          response.status === 413 ||
           response.status === 429 ||
           response.status >= 500
         ) {
@@ -981,6 +1103,9 @@ async function callGroqText(
       }
     } catch (err) {
       const errName = err instanceof Error ? err.name : 'Error';
+      if (errName === 'TimeoutError' || errName === 'AbortError') {
+        markModelCoolingDown('groq', model, MODEL_TIMEOUT_COOLDOWN_MS);
+      }
       console.warn(`[Lumi AI] Groq model ${model} failed (${errName}); trying next.`);
       continue;
     }
@@ -989,17 +1114,108 @@ async function callGroqText(
   return null;
 }
 
+async function callOpenRouterText(
+  openRouterKey: string,
+  options: GenerateTextOptions,
+  deadline: number | null
+): Promise<string | null> {
+  const allModels = [...FALLBACK_OPENROUTER_FREE_MODELS];
+  const available = allModels.filter((m) => !isModelCoolingDown('openrouter', m));
+  const candidates = (available.length > 0 ? available : allModels).slice(0, 4);
+
+  const messages: GroqMessage[] = [{ role: 'system', content: options.systemPrompt }];
+  if (options.history && options.history.length > 0) {
+    for (const msg of options.history) {
+      messages.push({ role: msg.role, content: msg.content });
+    }
+  }
+  messages.push({ role: 'user', content: options.userPrompt });
+
+  const appReferer = process.env.NEXT_PUBLIC_APP_URL?.trim() || 'https://colab.meherajhasan.me';
+
+  for (const model of candidates) {
+    const attemptTimeout = computeAttemptTimeout(OPENROUTER_TEXT_TIMEOUT_MS, deadline);
+    if (attemptTimeout === null) break;
+    const attemptStart = Date.now();
+
+    try {
+      const body: Record<string, unknown> = {
+        model,
+        messages,
+        temperature: options.temperature ?? 0.2,
+        max_tokens: options.maxTokens ?? 1200,
+      };
+      if (options.jsonMode) {
+        body.response_format = { type: 'json_object' };
+      }
+
+      const response = await fetch(OPENROUTER_CHAT_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${openRouterKey}`,
+          'HTTP-Referer': appReferer,
+          'X-Title': 'ColabWithHasan Lumi AI',
+        },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(attemptTimeout),
+      });
+
+      if (!response.ok) {
+        if (response.status === 404) {
+          markModelCoolingDown('openrouter', model, MODEL_PERMANENT_COOLDOWN_MS);
+        } else if (response.status === 429 || response.status === 503) {
+          markModelCoolingDown('openrouter', model, MODEL_COOLDOWN_MS);
+        }
+        const errSummary = await readConciseProviderError(response);
+        console.warn(
+          `[Lumi AI] OpenRouter model ${model} returned HTTP ${response.status} (${errSummary}) in ${Date.now() - attemptStart}ms.`
+        );
+        if (
+          response.status === 400 ||
+          response.status === 404 ||
+          response.status === 413 ||
+          response.status === 429 ||
+          response.status >= 500
+        ) {
+          continue;
+        }
+        return null;
+      }
+
+      const data = (await response.json()) as GroqChatResponse;
+      const text = data.choices?.[0]?.message?.content?.trim() ?? '';
+      if (text.length > 0) {
+        console.info(`[Lumi AI] OpenRouter ${model} answered in ${Date.now() - attemptStart}ms.`);
+        return text;
+      }
+    } catch (err) {
+      const errName = err instanceof Error ? err.name : 'Error';
+      if (errName === 'TimeoutError' || errName === 'AbortError') {
+        markModelCoolingDown('openrouter', model, MODEL_TIMEOUT_COOLDOWN_MS);
+      }
+      console.warn(`[Lumi AI] OpenRouter model ${model} failed (${errName}); trying next.`);
+      continue;
+    }
+  }
+
+  return null;
+}
+
 /**
- * Generates text using Gemini (primary, auto-discovered models) with automatic fallback to Groq.
- * Throws `AiUserFacingError` if neither key is configured or both providers fail.
+ * Resilient free-tier text generation across Groq LPU, Google Gemini (1M context),
+ * and optional OpenRouter free models. Automatically routes large PDF/RAG prompts
+ * to Gemini first so Groq's 8K TPM ceiling is never hit, and compacts context cleanly
+ * whenever falling back to Groq.
  */
 export async function generateText(options: GenerateTextOptions): Promise<GenerateTextResult> {
   const geminiKey = getGeminiApiKey();
   const groqKey = getGroqApiKey();
+  const openRouterKey = getOpenRouterApiKey();
 
-  if (!geminiKey && !groqKey) {
+  if (!geminiKey && !groqKey && !openRouterKey) {
     throw new AiUserFacingError(
-      'Lumi AI is not configured yet. Ask the project owner to add GEMINI_API_KEY or GROQ_API_KEY.'
+      'Lumi AI is not configured yet. Ask the project owner to add GEMINI_API_KEY, GROQ_API_KEY, or OPENROUTER_API_KEY.'
     );
   }
 
@@ -1008,32 +1224,52 @@ export async function generateText(options: GenerateTextOptions): Promise<Genera
       ? options.timeoutMs
       : DEFAULT_GENERATE_DEADLINE_MS;
   const deadline = Date.now() + totalBudgetMs;
-  const preferFast = options.preferFast !== false;
+  const estimatedTokens = estimatePromptTokens(options);
+  const exceedsGroqSafeBudget = estimatedTokens > GROQ_SAFE_INPUT_TOKENS;
+  const preferFast = options.preferFast !== false && !exceedsGroqSafeBudget;
 
-  // Fast path: Groq LPU answers in ~0.5–0.9s; falls back seamlessly to Gemini on rate-limit/error.
+  // 1. Fast path for compact prompts: Groq LPU answers in <1s
   if (preferFast && groqKey) {
-    const groqDeadline = geminiKey
-      ? Math.min(deadline, Date.now() + Math.max(7_000, Math.floor(totalBudgetMs * 0.5)))
+    const hasBackup = Boolean(geminiKey || openRouterKey);
+    const groqDeadline = hasBackup
+      ? Math.min(deadline, Date.now() + Math.max(8_000, Math.floor(totalBudgetMs * 0.42)))
       : deadline;
-    const groqText = await callGroqText(groqKey, options, groqDeadline);
+    const groqText = await callGroqText(groqKey, options, groqDeadline, false);
     if (groqText) {
       return { text: groqText, provider: 'groq' };
     }
   }
 
+  // 2. High-context / primary fallback: Google Gemini (1M token context, cascades up to 5 healthy models)
   if (geminiKey) {
-    const geminiDeadline =
-      !preferFast && groqKey
-        ? Math.min(deadline, Date.now() + Math.max(8_000, Math.floor(totalBudgetMs * 0.55)))
-        : deadline;
+    const hasLaterBackup = Boolean(openRouterKey || (!preferFast && groqKey));
+    const geminiDeadline = hasLaterBackup
+      ? Math.min(deadline, Date.now() + Math.min(14_000, Math.max(9_000, Math.floor((deadline - Date.now()) * 0.55))))
+      : deadline;
     const geminiText = await callGeminiText(geminiKey, options, geminiDeadline);
     if (geminiText) {
       return { text: geminiText, provider: 'gemini' };
     }
   }
 
+  // 3. Optional 3rd free-tier provider: OpenRouter (`openrouter/free` + `:free` models)
+  if (openRouterKey) {
+    const hasGroqAfter = !preferFast && Boolean(groqKey);
+    const orDeadline = hasGroqAfter
+      ? Math.min(deadline, Date.now() + Math.max(7_000, Math.floor((deadline - Date.now()) * 0.55)))
+      : deadline;
+    const orText = await callOpenRouterText(openRouterKey, options, orDeadline);
+    if (orText) {
+      return { text: orText, provider: 'openrouter' };
+    }
+  }
+
+  // 4. Final Groq fallback (automatically compacted to fit Groq's 8K TPM ceiling if prompt was large)
   if (!preferFast && groqKey) {
-    const groqText = await callGroqText(groqKey, options, deadline);
+    const safeGroqOptions = exceedsGroqSafeBudget
+      ? compactOptionsForTokenBudget(options, GROQ_SAFE_INPUT_TOKENS)
+      : options;
+    const groqText = await callGroqText(groqKey, safeGroqOptions, deadline, exceedsGroqSafeBudget);
     if (groqText) {
       return { text: groqText, provider: 'groq' };
     }
@@ -1059,7 +1295,11 @@ async function runGeminiToolLoop(
   const { textModels } = await discoverGeminiModels(geminiKey);
   // Prefer Gemini models for tool calling (Gemma models generally lack functionCalling)
   const toolModels = textModels.filter((m) => !m.toLowerCase().startsWith('gemma'));
-  const candidateModels = toolModels.length > 0 ? toolModels : textModels;
+  const baseToolModels = toolModels.length > 0 ? toolModels : textModels;
+  const availableToolModels = baseToolModels.filter((m) => !isModelCoolingDown('gemini', m));
+  const candidateModels = (
+    availableToolModels.length > 0 ? availableToolModels : baseToolModels
+  ).slice(0, MAX_MODELS_PER_PROVIDER);
 
   const functionDeclarations = options.tools.map((t) => ({
     name: t.name,
@@ -1107,6 +1347,11 @@ async function runGeminiToolLoop(
         }
 
         if (!response.ok) {
+          if (response.status === 404) {
+            markModelCoolingDown('gemini', model, MODEL_PERMANENT_COOLDOWN_MS);
+          } else if (response.status === 429 || response.status === 503) {
+            markModelCoolingDown('gemini', model, MODEL_COOLDOWN_MS);
+          }
           const errSummary = await readConciseProviderError(response);
           console.warn(
             `[Lumi AI] Gemini tool loop model ${model} returned HTTP ${response.status} (${errSummary}).`
@@ -1261,7 +1506,11 @@ async function runGroqToolLoop(
 ): Promise<ToolCallingLoopResult | null> {
   const maxRounds = Math.min(Math.max(options.maxRounds ?? 4, 1), 6);
   const toolMap = new Map(options.tools.map((t) => [t.name, t]));
-  const chatModels = await discoverGroqModels(groqKey);
+  const allGroqToolModels = await discoverGroqModels(groqKey);
+  const availableGroqToolModels = allGroqToolModels.filter((m) => !isModelCoolingDown('groq', m));
+  const chatModels = (
+    availableGroqToolModels.length > 0 ? availableGroqToolModels : allGroqToolModels
+  ).slice(0, MAX_MODELS_PER_PROVIDER);
 
   const groqTools = options.tools.map((t) => ({
     type: 'function' as const,
@@ -1301,6 +1550,11 @@ async function runGroqToolLoop(
         });
 
         if (!response.ok) {
+          if (response.status === 404) {
+            markModelCoolingDown('groq', model, MODEL_PERMANENT_COOLDOWN_MS);
+          } else if (response.status === 429 || response.status === 503) {
+            markModelCoolingDown('groq', model, MODEL_COOLDOWN_MS);
+          }
           const errSummary = await readConciseProviderError(response);
           console.warn(
             `[Lumi AI] Groq tool loop model ${model} returned HTTP ${response.status} (${errSummary}).`

@@ -569,12 +569,14 @@ export async function recordAiUsage(
   });
 
   if (error) {
-    if (error.code === '23514' && feature === 'transcribe') {
+    if (error.code === '23514' && (feature === 'transcribe' || provider === 'openrouter')) {
+      const safeFeature: AiFeatureName = feature === 'transcribe' ? 'ask' : feature;
+      const safeProvider: AiProviderName = provider === 'openrouter' ? 'groq' : provider;
       const { error: fallbackErr } = await admin.from('ai_usage_log').insert({
         user_id: userId,
         project_id: projectId,
-        feature: 'ask',
-        provider,
+        feature: safeFeature,
+        provider: safeProvider,
       });
       if (fallbackErr && !isMissingAiTable(fallbackErr)) {
         console.error('recordAiUsage fallback error:', fallbackErr);

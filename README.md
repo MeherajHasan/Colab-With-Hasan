@@ -83,6 +83,7 @@ Powered by **Supabase `pgvector` + Postgres Full-Text Search (Hybrid RAG)** and 
    # Lumi AI / RAG & Agentic Workflows (FREE tiers, no credit card)
    GEMINI_API_KEY=
    GROQ_API_KEY=
+   OPENROUTER_API_KEY= # optional 3rd free-tier fallback
    ```
 
 3. **Initialize Supabase Database:**

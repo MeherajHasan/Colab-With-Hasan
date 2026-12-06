@@ -29,7 +29,7 @@ export interface TranscribeAndPolishResult {
   rawText: string;
   language: string | null;
   polished: boolean;
-  provider: 'groq' | 'gemini';
+  provider: 'groq' | 'gemini' | 'openrouter';
 }
 
 const TRANSCRIPT_POLISH_SYSTEM_PROMPT = `You are a strict speech-to-text copy editor for an academic research portal.

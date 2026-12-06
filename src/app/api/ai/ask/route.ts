@@ -126,7 +126,7 @@ export async function POST(request: Request) {
     return NextResponse.json(
       {
         error: profile.is_owner
-          ? 'Lumi AI is not configured yet. Add GEMINI_API_KEY or GROQ_API_KEY to enable it.'
+          ? 'Lumi AI is not configured yet. Add GEMINI_API_KEY, GROQ_API_KEY, or OPENROUTER_API_KEY to enable it.'
           : 'Lumi AI is not configured yet. Please contact the project owner.',
       },
       { status: 503 }
@@ -141,8 +141,8 @@ export async function POST(request: Request) {
           wrapUntrustedData(
             'prior_conversation',
             history
-              .slice(-6)
-              .map((m) => `${m.role === 'assistant' ? 'Assistant' : 'User'}: ${m.content}`)
+              .slice(-4)
+              .map((m) => `${m.role === 'assistant' ? 'Assistant' : 'User'}: ${m.content.slice(0, 700)}`)
               .join('\n---\n')
           ),
         ]
@@ -268,21 +268,26 @@ export async function POST(request: Request) {
     const completedTaskCount = allProjectTasks.filter((t) => t.status === 'completed').length;
     const pendingTaskCount = totalTaskCount - completedTaskCount;
 
+    const MAX_CONTEXT_CHARS = 18_000;
+    let remainingContextChars = MAX_CONTEXT_CHARS;
+    const formattedSourceBlocks: string[] = [];
+    for (let idx = 0; idx < retrieval.chunks.length; idx++) {
+      if (remainingContextChars <= 150) break;
+      const chunk = retrieval.chunks[idx];
+      const citationLabel = retrieval.citations[idx]?.label || chunk.source_label;
+      const bodySlice =
+        chunk.content.length > remainingContextChars
+          ? `${chunk.content.slice(0, remainingContextChars).trimEnd()}…`
+          : chunk.content;
+      remainingContextChars -= bodySlice.length;
+      const wrappedLabel = wrapUntrustedData(`Source [${idx + 1}] Label`, citationLabel);
+      const wrappedBody = wrapUntrustedData(`Source [${idx + 1}] Content`, bodySlice);
+      formattedSourceBlocks.push(`Source [${idx + 1}]:\n${wrappedLabel}\n${wrappedBody}`);
+    }
+
     const contextBlocks =
-      retrieval.chunks.length > 0
-        ? retrieval.chunks
-            .map((chunk, idx) => {
-              const wrappedLabel = wrapUntrustedData(
-                `Source [${idx + 1}] Label`,
-                chunk.source_label
-              );
-              const wrappedBody = wrapUntrustedData(
-                `Source [${idx + 1}] Content`,
-                chunk.content
-              );
-              return `Source [${idx + 1}]:\n${wrappedLabel}\n${wrappedBody}`;
-            })
-            .join('\n\n')
+      formattedSourceBlocks.length > 0
+        ? formattedSourceBlocks.join('\n\n')
         : 'No matching project tasks, comments, or attachments were found.';
 
     const venueLine = project.target_venue
@@ -329,7 +334,7 @@ export async function POST(request: Request) {
 
     const payload: AiAskResponse = {
       answer,
-      citations: retrieval.citations,
+      citations: retrieval.citations.slice(0, formattedSourceBlocks.length),
       provider,
       indexedChunkCount: retrieval.totalIndexedCount,
       remainingQuota: Math.max(0, quota.remaining - 1),

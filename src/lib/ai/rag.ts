@@ -858,13 +858,20 @@ function buildExcerpt(content: string, maxLen = 220): string {
 }
 
 function toCitations(chunks: RetrievedChunk[]): AiCitation[] {
-  return chunks.map((c) => ({
-    source_type: c.source_type,
-    source_id: c.source_id,
-    task_id: c.task_id,
-    label: c.source_label,
-    excerpt: buildExcerpt(c.content),
-  }));
+  const countBySource = new Map<string, number>();
+  for (const c of chunks) {
+    countBySource.set(c.source_id, (countBySource.get(c.source_id) ?? 0) + 1);
+  }
+  return chunks.map((c) => {
+    const isMultiPart = (countBySource.get(c.source_id) ?? 0) > 1 && c.source_type === 'attachment';
+    return {
+      source_type: c.source_type,
+      source_id: c.source_id,
+      task_id: c.task_id,
+      label: isMultiPart ? `${c.source_label} (Part ${c.chunk_index + 1})` : c.source_label,
+      excerpt: buildExcerpt(c.content),
+    };
+  });
 }
 
 function keywordOverlapScore(queryTokens: string[], haystack: string): number {
@@ -1259,9 +1266,180 @@ async function expandAttachmentContinuations(
   return additions.length > 0 ? [...chunks, ...additions] : chunks;
 }
 
+const FILE_SUMMARY_INTENT_RE =
+  /\b(summar(?:ize|y|ise)|overview|explain|describe|outline|key\s+(?:points|findings|takeaways|insights)|what(?:'s|\s+is)\s+in|contents?\s+of|tell\s+me\s+about|read|review|walk\s+me\s+through|break\s+down)\b/i;
+
+function normalizeFileMatchText(input: string): string {
+  return input
+    .toLowerCase()
+    .replace(/[_\-./\\"'`()[\]{}:;,!?]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function containsWholePhrase(haystack: string, phrase: string): boolean {
+  if (!phrase) return false;
+  const re = new RegExp(`(?:^|\\s)${escapeRegExp(phrase)}(?:$|\\s)`);
+  return re.test(haystack);
+}
+
+/**
+ * Matches uploaded project files or task attachments explicitly named in a user's query,
+ * tolerating underscore/hyphen/space differences (e.g., `"related reviews.pdf"` matches
+ * `"Attachment: related_reviews.pdf"`). Returns matched `source_id`s ordered by specificity.
+ */
+export function matchMentionedFileSources(
+  query: string,
+  files: ReadonlyArray<{ source_id: string; source_label: string }>
+): string[] {
+  const normQuery = normalizeFileMatchText(query);
+  if (!normQuery || files.length === 0) return [];
+
+  const matches: Array<{ source_id: string; specificity: number }> = [];
+
+  for (const file of files) {
+    const rawName = file.source_label
+      .replace(/^(?:Project file|Attachment):\s*/i, '')
+      .trim();
+    if (!rawName) continue;
+
+    const fullNorm = normalizeFileMatchText(rawName);
+    const stemRaw = rawName.replace(/\.[a-z0-9]{1,8}$/i, '').trim();
+    const stemNorm = normalizeFileMatchText(stemRaw);
+
+    if (fullNorm.length >= 4 && containsWholePhrase(normQuery, fullNorm)) {
+      matches.push({ source_id: file.source_id, specificity: fullNorm.length + 100 });
+      continue;
+    }
+
+    // Match by filename stem when distinctive enough (>= 5 chars or 2+ words)
+    const stemWords = stemNorm.split(' ').filter(Boolean);
+    const isDistinctiveStem = stemNorm.length >= 5 || stemWords.length >= 2;
+    if (isDistinctiveStem && containsWholePhrase(normQuery, stemNorm)) {
+      matches.push({ source_id: file.source_id, specificity: stemNorm.length });
+    }
+  }
+
+  matches.sort((a, b) => b.specificity - a.specificity);
+  return matches.map((m) => m.source_id);
+}
+
+export function isWholeFileSummaryQuery(query: string): boolean {
+  return FILE_SUMMARY_INTENT_RE.test(query);
+}
+
+/**
+ * When a user explicitly names an uploaded file (e.g., `"summarize related reviews.pdf"`),
+ * pulls that file's chunks in clean reading order (`chunk_index ASC`), evenly sampling across
+ * intro/middle/conclusion if the file exceeds `maxChunks`.
+ */
+async function retrieveMentionedFileChunks(
+  admin: Admin,
+  opts: {
+    projectId: string;
+    query: string;
+    taskId?: string | null;
+    maxChunks: number;
+  }
+): Promise<{ chunks: RetrievedChunk[]; matchedSourceIds: string[] }> {
+  let metaQuery = admin
+    .from('ai_document_chunks')
+    .select('source_id, source_label')
+    .eq('project_id', opts.projectId)
+    .eq('source_type', 'attachment')
+    .eq('chunk_index', 0)
+    .limit(80);
+
+  if (opts.taskId) {
+    metaQuery = metaQuery.or(`task_id.eq.${opts.taskId},task_id.is.null`);
+  }
+
+  const { data: fileHeads, error: headErr } = await metaQuery;
+  if (headErr || !fileHeads || fileHeads.length === 0) {
+    return { chunks: [], matchedSourceIds: [] };
+  }
+
+  const distinctFiles = (fileHeads as Array<Record<string, unknown>>)
+    .map((r) => ({
+      source_id: r.source_id as string,
+      source_label: (r.source_label as string) || '',
+    }))
+    .filter((f) => Boolean(f.source_id && f.source_label));
+
+  const matchedIds = matchMentionedFileSources(opts.query, distinctFiles);
+  if (matchedIds.length === 0) {
+    return { chunks: [], matchedSourceIds: [] };
+  }
+
+  // Focus on the most specifically matched file (or top 2 if comparing two named files)
+  const targetIds = matchedIds.slice(0, 2);
+  const { data: fileRows, error: rowsErr } = await admin
+    .from('ai_document_chunks')
+    .select('id, source_type, source_id, task_id, source_label, chunk_index, content')
+    .eq('project_id', opts.projectId)
+    .eq('source_type', 'attachment')
+    .in('source_id', targetIds)
+    .order('chunk_index', { ascending: true })
+    .limit(200);
+
+  if (rowsErr || !fileRows || fileRows.length === 0) {
+    return { chunks: [], matchedSourceIds: [] };
+  }
+
+  const allFileChunks: RetrievedChunk[] = (fileRows as Array<Record<string, unknown>>).map((row) => ({
+    id: row.id as string,
+    source_type: 'attachment',
+    source_id: row.source_id as string,
+    task_id: (row.task_id as string | null) ?? null,
+    source_label: (row.source_label as string) || 'Project Source',
+    chunk_index: Number(row.chunk_index ?? 0),
+    content: (row.content as string) || '',
+    score: 0.95,
+  }));
+
+  // Group chunks by matched priority order
+  const primaryId = targetIds[0];
+  const primaryChunks = allFileChunks.filter((c) => c.source_id === primaryId);
+  const secondaryChunks = targetIds.length > 1 ? allFileChunks.filter((c) => c.source_id !== primaryId) : [];
+
+  const selectRepresentative = (list: RetrievedChunk[], limit: number): RetrievedChunk[] => {
+    if (list.length <= limit) return list;
+    if (limit <= 2) return [list[0], list[list.length - 1]].slice(0, limit);
+    // Keep chunk 0 (title/abstract), last chunk (conclusion), and evenly spaced interior chunks
+    const selectedIndices = new Set<number>([0, list.length - 1]);
+    const interiorSlots = limit - 2;
+    for (let i = 1; i <= interiorSlots; i++) {
+      const idx = Math.round((i * (list.length - 1)) / (interiorSlots + 1));
+      selectedIndices.add(idx);
+    }
+    return [...selectedIndices]
+      .sort((a, b) => a - b)
+      .slice(0, limit)
+      .map((i) => list[i]);
+  };
+
+  let chosen: RetrievedChunk[];
+  if (secondaryChunks.length > 0) {
+    const half = Math.max(2, Math.floor(opts.maxChunks / 2));
+    chosen = [
+      ...selectRepresentative(primaryChunks, opts.maxChunks - Math.min(half, secondaryChunks.length)),
+      ...selectRepresentative(secondaryChunks, half),
+    ].slice(0, opts.maxChunks);
+  } else {
+    chosen = selectRepresentative(primaryChunks, opts.maxChunks);
+  }
+
+  return { chunks: chosen, matchedSourceIds: targetIds };
+}
+
 /**
  * Performs Hybrid RAG retrieval (pgvector cosine + Postgres FTS via Reciprocal Rank Fusion)
- * strictly scoped to `projectId`, with relaxed indexed-chunk backfill and live-table fallback.
+ * strictly scoped to `projectId`, with filename-targeted document summarization,
+ * relaxed indexed-chunk backfill, and live-table fallback.
  */
 export async function retrieveProjectContext(
   admin: Admin,
@@ -1286,45 +1464,73 @@ export async function retrieveProjectContext(
   let chunks: RetrievedChunk[] = [];
 
   if (totalIndexedCount > 0) {
-    const queryEmbedding = await generateEmbedding(opts.query, 'RETRIEVAL_QUERY');
-    const { data, error } = await admin.rpc('match_project_chunks', {
-      p_project_id: opts.projectId,
-      p_query_text: opts.query,
-      p_query_embedding: queryEmbedding ? formatVectorLiteral(queryEmbedding) : null,
-      p_match_count: matchCount,
-      p_task_id: safeTaskId,
+    // 1. Check if the user explicitly asked about a named uploaded PDF/DOCX/file
+    const wantsSummary = isWholeFileSummaryQuery(opts.query);
+    const mentioned = await retrieveMentionedFileChunks(admin, {
+      projectId: opts.projectId,
+      query: opts.query,
+      taskId: safeTaskId,
+      maxChunks: wantsSummary ? matchCount : Math.min(matchCount, 8),
     });
 
-    if (!error && Array.isArray(data) && data.length > 0) {
-      chunks = (data as Array<Record<string, unknown>>).map((row) => ({
-        id: row.id as string,
-        source_type: row.source_type as AiSourceType,
-        source_id: row.source_id as string,
-        task_id: (row.task_id as string | null) ?? null,
-        source_label: (row.source_label as string) || 'Project Source',
-        chunk_index: Number(row.chunk_index ?? 0),
-        content: (row.content as string) || '',
-        score: Number(row.score ?? 0),
-      }));
-    } else if (error && !isMissingAiTable(error)) {
-      console.error('match_project_chunks rpc error:', error);
-    }
-
-    // If embeddings were rate-limited or strict-AND FTS returned fewer than matchCount chunks,
-    // backfill with relaxed stem-aware keyword search + attachment continuation chunks.
-    if (chunks.length < matchCount) {
-      const backfill = await fallbackRetrieveIndexedChunks(admin, {
-        projectId: opts.projectId,
-        query: opts.query,
-        taskId: safeTaskId,
-        matchCount: matchCount - chunks.length,
-        existingIds: new Set(chunks.map((c) => c.id)),
+    if (mentioned.chunks.length > 0 && wantsSummary) {
+      // Whole-file summary request: return that file's ordered chunks directly without noise from other PDFs
+      chunks = mentioned.chunks;
+    } else {
+      const queryEmbedding = await generateEmbedding(opts.query, 'RETRIEVAL_QUERY');
+      const { data, error } = await admin.rpc('match_project_chunks', {
+        p_project_id: opts.projectId,
+        p_query_text: opts.query,
+        p_query_embedding: queryEmbedding ? formatVectorLiteral(queryEmbedding) : null,
+        p_match_count: matchCount,
+        p_task_id: safeTaskId,
       });
-      chunks = [...chunks, ...backfill];
-    }
 
-    // Pull immediate +1 continuation chunks for top attachment hits so tables/subsections aren't split
-    chunks = await expandAttachmentContinuations(admin, opts.projectId, chunks, 2);
+      if (!error && Array.isArray(data) && data.length > 0) {
+        chunks = (data as Array<Record<string, unknown>>).map((row) => ({
+          id: row.id as string,
+          source_type: row.source_type as AiSourceType,
+          source_id: row.source_id as string,
+          task_id: (row.task_id as string | null) ?? null,
+          source_label: (row.source_label as string) || 'Project Source',
+          chunk_index: Number(row.chunk_index ?? 0),
+          content: (row.content as string) || '',
+          score: Number(row.score ?? 0),
+        }));
+      } else if (error && !isMissingAiTable(error)) {
+        console.error('match_project_chunks rpc error:', error);
+      }
+
+      // If a specific file was named in a targeted question, prioritize its chunks ahead of generic matches
+      if (mentioned.chunks.length > 0) {
+        const seenIds = new Set<string>();
+        const merged: RetrievedChunk[] = [];
+        for (const ch of [...mentioned.chunks, ...chunks]) {
+          if (merged.length >= matchCount) break;
+          if (!seenIds.has(ch.id)) {
+            seenIds.add(ch.id);
+            merged.push(ch);
+          }
+        }
+        chunks = merged;
+      }
+
+      // If embeddings were rate-limited or strict-AND FTS returned fewer than matchCount chunks,
+      // backfill with relaxed stem-aware keyword search + attachment continuation chunks.
+      if (chunks.length < matchCount) {
+        const backfill = await fallbackRetrieveIndexedChunks(admin, {
+          projectId: opts.projectId,
+          query: opts.query,
+          taskId: safeTaskId,
+          matchCount: matchCount - chunks.length,
+          existingIds: new Set(chunks.map((c) => c.id)),
+        });
+        chunks = [...chunks, ...backfill];
+      }
+
+      // Pull immediate +1 continuation chunks for top attachment hits so tables/subsections aren't split
+      chunks = await expandAttachmentContinuations(admin, opts.projectId, chunks, 2);
+    }
   }
 
   if (chunks.length === 0) {

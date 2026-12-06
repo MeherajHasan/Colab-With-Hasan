@@ -254,7 +254,7 @@ export interface ProjectWithMemberProgress extends Project {
 
 // ---- Lumi AI / RAG / Agentic Planner types ----
 
-export type AiProviderName = 'gemini' | 'groq' | 'deterministic';
+export type AiProviderName = 'gemini' | 'groq' | 'openrouter' | 'deterministic';
 
 export interface AiCitation {
   source_type: 'task' | 'comment' | 'attachment';
